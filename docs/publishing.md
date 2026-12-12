@@ -12,7 +12,7 @@ dist
 
 目录路径保持相对形式，包体目录中放齐 [清单](../manifest.json)声明的入口 WASM、PNG 图标及全部附加文件。[构建脚本](../scripts/build_dist.py)生成 `.abp` 供本地导入，并核对 ZIP 成员和校验值。
 
-清单约定：名称“三角洲行动同步器”、版本 0.1.0、`api_level: 4`、`wasi_version: 3`，主页为本仓库。每次发布同步递增清单与源码版本，重新构建、验证并通过 PR 交付。
+清单约定：名称“三角洲行动同步器”、版本 0.2.0、`api_level: 4`、`wasi_version: 3`，主页为本仓库。每次发布同步递增清单与源码版本，重新构建、验证并通过 PR 交付。
 
 ## GitHub 协作
 
@@ -20,7 +20,7 @@ dist
 
 https://github.com/taskschd1145/deltaforce-watch-astrobox-plugin
 
-首次获准使用 main 空提交建立 PR 基线。功能与产物在分支提交，通过 gh CLI 创建对应 PR，合并由维护者决定。AstroBox 的公开仓库作为接口及流程资料来源。
+功能与产物在分支提交，通过 GitHub CLI 创建对应 PR，合并由维护者决定。AstroBox 的公开仓库作为接口及流程资料来源。
 
 ## 以后正式登记到官方源
 
@@ -40,5 +40,5 @@ https://raw.githubusercontent.com/taskschd1145/deltaforce-watch-astrobox-plugin/
 - 产物全部来自当前源码和依赖锁定版本。
 - 发布目录包含入口、图标、许可与声明的附加资源。
 - `.abp` 根目录直接包含清单与入口，ZIP 校验通过。
-- UI 演示与真实功能的来源说明在清单、README 和界面中一致。
+- 同步功能、旧演示备份兼容范围和硬件限制在清单、README 和界面中一致。
 - 官方登记步骤由维护者单独指定后执行。

@@ -5,8 +5,9 @@ use serde_json::Value;
 
 fn sort_snapshot(snapshot: &mut Snapshot) {
     snapshot.matches.sort_by(|a, b| {
-        b.started_at
-            .cmp(&a.started_at)
+        b.settled_at
+            .or(b.started_at)
+            .cmp(&a.settled_at.or(a.started_at))
             .then_with(|| a.id.cmp(&b.id))
     });
 }
@@ -34,14 +35,15 @@ fn quality_rank(quality: &str) -> u8 {
 }
 
 impl AppState {
-    /// Each launch starts disconnected. Automatic backup waits for explicit demo connection.
+    /// Each launch starts disconnected. Automatic backup waits for a successful sync.
     pub fn new(mut data: PersistedData) -> AppState {
         normalize(&mut data);
         let notice = match store::validate_data(&data) {
-            Ok(()) => "UI Demo · 所有界面数据均为模拟，点击模拟连接读取示例快照。".into(),
-            Err(error) => format!("本地模型需要检查：{error}；当前界面为模拟数据展示。"),
+            Ok(()) => "".into(),
+            Err(error) => format!("本地模型需要检查：{error}"),
         };
         AppState {
+            link: LinkUi::default(),
             auto_backup_pending: data.settings.auto_backup_on_launch,
             auto_backup_done: false,
             retention_input: data.settings.retention_count.to_string(),
@@ -54,7 +56,6 @@ impl AppState {
             inventory_query: String::new(),
             inventory_quality: "all".into(),
             inventory_category: "all".into(),
-            mission_filter: "all".into(),
             selected_item_id: None,
             connected: false,
             busy: false,
@@ -79,8 +80,9 @@ impl AppState {
             .filter(|record| self.history_filter == "all" || record.mode == self.history_filter)
             .collect();
         records.sort_by(|a, b| {
-            b.started_at
-                .cmp(&a.started_at)
+            b.settled_at
+                .or(b.started_at)
+                .cmp(&a.settled_at.or(a.started_at))
                 .then_with(|| a.id.cmp(&b.id))
         });
         records
@@ -105,6 +107,10 @@ impl AppState {
                         || item.category == self.inventory_category)
                     && (query.is_empty()
                         || item.name.to_lowercase().contains(&query)
+                        || item
+                            .catalog_id
+                            .as_deref()
+                            .is_some_and(|v| v.to_lowercase().contains(&query))
                         || item.id.to_lowercase().contains(&query))
             })
             .collect();
@@ -119,6 +125,16 @@ impl AppState {
     pub fn selected_item(&self) -> Option<&Item> {
         let id = self.selected_item_id.as_ref()?;
         let snapshot = self.display_snapshot();
+        if self.page == Page::MatchDetail {
+            if let Some(v) = self
+                .selected_match()?
+                .loot
+                .iter()
+                .find(|item| &item.id == id)
+            {
+                return Some(v);
+            }
+        }
         snapshot
             .inventory
             .iter()
@@ -129,17 +145,6 @@ impl AppState {
                     .flat_map(|record| record.loot.iter()),
             )
             .find(|item| &item.id == id)
-    }
-    pub fn filtered_missions(&self) -> Vec<&Mission> {
-        self.display_snapshot()
-            .missions
-            .iter()
-            .filter(|mission| match self.mission_filter.as_str() {
-                "pending" => mission.progress < mission.target,
-                "completed" => mission.progress >= mission.target,
-                _ => true,
-            })
-            .collect()
     }
 }
 
@@ -238,7 +243,7 @@ fn create_backup(s: &mut AppState, now: i64) -> Result<String, String> {
         || now < s.data.snapshot.captured_at
         || s.data.backups.iter().any(|backup| now < backup.created_at)
     {
-        return Err("当前时间无效或早于已有模拟数据，请检查宿主时间".into());
+        return Err("当前时间无效或早于已有数据，请检查宿主时间".into());
     }
     let prefix = format!("backup-{now}-");
     let last = s
@@ -260,8 +265,13 @@ fn create_backup(s: &mut AppState, now: i64) -> Result<String, String> {
     let record = BackupRecord {
         id: id.clone(),
         created_at: now,
-        source: "mock".into(),
-        device_name: "演示手表 · 模拟设备".into(),
+        source: s.data.snapshot.source.clone(),
+        device_name: s
+            .data
+            .snapshot
+            .device
+            .clone()
+            .unwrap_or_else(|| "本地设备".into()),
         snapshot: s.data.snapshot.clone(),
     };
     store::validate_backup(&record)?;
@@ -291,7 +301,7 @@ fn set_retention(s: &mut AppState, count: u32) -> Result<Effect, String> {
     s.retention_input = count.to_string();
     cleanup_preview(s);
     s.notice = format!(
-        "保留策略已设为 {count} 份模拟备份，清理 {} 份旧备份。",
+        "保留策略已设为 {count} 份备份，清理 {} 份旧备份。",
         before - s.data.backups.len()
     );
     Ok(persist())
@@ -299,17 +309,38 @@ fn set_retention(s: &mut AppState, count: u32) -> Result<Effect, String> {
 
 fn dispatch_inner(s: &mut AppState, id: &str, payload: &str, now: i64) -> Result<Effect, String> {
     if s.busy
-        && (id.starts_with("backup:")
-            || id.starts_with("settings:")
-            || id.starts_with("confirm:")
-            || id == "device:toggle")
+        && (id.starts_with("backup:") || id.starts_with("settings:") || id.starts_with("confirm:"))
     {
-        return Err("正在导出模拟备份，请等待当前操作完成。".into());
+        return Err("正在导出备份，请等待当前操作完成。".into());
     }
     if s.confirmation.is_some() && !["confirm:accept", "confirm:cancel"].contains(&id) {
         return Err("请先确认或取消当前操作。".into());
     }
+    if id.starts_with("filter:")
+        || id.starts_with("category:")
+        || id.starts_with("quality:")
+        || id.starts_with("nav:")
+        || id.starts_with("services:")
+        || id.starts_with("backup:view:")
+        || id == "preview:exit"
+        || id == "query:inventory"
+    {
+        s.link.list_page = 0;
+    }
     match id {
+        "list:prev" => s.link.list_page = s.link.list_page.saturating_sub(1),
+        "list:next" => {
+            let count = if s.page == Page::Matches {
+                s.filtered_matches().len()
+            } else {
+                s.filtered_inventory().len()
+            };
+            s.link.list_page = s
+                .link
+                .list_page
+                .saturating_add(1)
+                .min(count.saturating_sub(1) / 24);
+        }
         "nav:matches" | "back:matches" => {
             s.page = Page::Matches;
             clear_selection(s);
@@ -326,14 +357,14 @@ fn dispatch_inner(s: &mut AppState, id: &str, payload: &str, now: i64) -> Result
             s.viewed_backup_id = None;
             clear_selection(s);
             s.page = Page::Matches;
-            s.notice = "已回到当前模拟快照。".into();
+            s.notice = "已回到当前快照。".into();
         }
         "filter:all" | "filter:operations" | "filter:battlefield" => {
             s.history_filter = id.trim_start_matches("filter:").into();
             s.page = Page::Matches;
             s.selected_match_id = None;
         }
-        "services:inventory" | "services:facilities" | "services:missions" => {
+        "services:inventory" | "services:facilities" => {
             s.services_tab = id.trim_start_matches("services:").into();
             s.page = Page::Services;
             s.selected_item_id = None;
@@ -349,45 +380,22 @@ fn dispatch_inner(s: &mut AppState, id: &str, payload: &str, now: i64) -> Result
         | "category:贵重品" | "category:房卡" => {
             s.inventory_category = id.trim_start_matches("category:").into();
         }
-        "mission:all" | "mission:pending" | "mission:completed" => {
-            s.mission_filter = id.trim_start_matches("mission:").into();
-        }
         "item:close" => {
             s.selected_item_id = None;
         }
-        "device:toggle" => {
-            if s.connected {
-                s.connected = false;
-                s.notice = "模拟连接已断开，已读取的示例快照保留在本地。".into();
-            } else {
-                s.connected = true;
-                s.data.snapshot = crate::demo::initial_data().snapshot;
-                s.viewed_backup_id = None;
-                clear_selection(s);
-                if s.auto_backup_pending && !s.auto_backup_done {
-                    create_backup(s, now)?;
-                    s.auto_backup_pending = false;
-                    s.auto_backup_done = true;
-                    s.notice = "模拟连接成功，示例快照已读取；本次启动的自动备份已完成。".into();
-                } else {
-                    s.notice = "模拟连接成功，已读取示例快照；所有界面数据均为模拟。".into();
-                }
-                return Ok(persist());
-            }
-        }
         "backup:create" => {
-            if !s.connected {
-                return Err("请先点击模拟连接，再创建模拟备份。".into());
+            if s.data.snapshot.captured_at == 0 || s.viewed_backup_id.is_some() {
+                return Err("请退出预览，使用已同步的当前快照。".into());
             }
             let id = create_backup(s, now)?;
-            s.notice = format!("已创建当前模拟快照备份：{id}。");
+            s.notice = format!("已创建当前快照备份：{id}。");
             return Ok(persist());
         }
         "settings:auto-backup" => {
             s.data.settings.auto_backup_on_launch = !s.data.settings.auto_backup_on_launch;
             s.auto_backup_pending = s.data.settings.auto_backup_on_launch && !s.auto_backup_done;
             s.notice = if s.data.settings.auto_backup_on_launch {
-                "已开启启动自动备份，等待显式模拟连接；每次启动最多自动备份一次。"
+                "已开启启动自动备份，等待首次成功同步；每次启动最多自动备份一次。"
             } else {
                 "已关闭启动自动备份。"
             }
@@ -411,7 +419,7 @@ fn dispatch_inner(s: &mut AppState, id: &str, payload: &str, now: i64) -> Result
             if (count as usize) < s.data.backups.len() {
                 s.confirmation = Some(Confirmation::SetRetention(count));
                 s.notice = format!(
-                    "调整为 {count} 份将清理 {} 份最旧模拟备份，请确认。",
+                    "调整为 {count} 份将清理 {} 份最旧备份，请确认。",
                     s.data.backups.len() - count as usize
                 );
             } else if s.data.settings.retention_count != count {
@@ -423,7 +431,7 @@ fn dispatch_inner(s: &mut AppState, id: &str, payload: &str, now: i64) -> Result
         }
         "confirm:cancel" => {
             s.confirmation = None;
-            s.notice = "已取消操作，模拟数据保持原样。".into();
+            s.notice = "已取消操作，数据保持原样。".into();
         }
         "confirm:accept" => {
             let confirmation = s
@@ -431,20 +439,11 @@ fn dispatch_inner(s: &mut AppState, id: &str, payload: &str, now: i64) -> Result
                 .take()
                 .ok_or_else(|| "当前没有待确认的操作".to_string())?;
             match confirmation {
-                Confirmation::Restore(id) => {
-                    let snapshot = existing_backup(s, &id)?.snapshot.clone();
-                    store::validate_snapshot(&snapshot)?;
-                    s.data.snapshot = snapshot;
-                    s.viewed_backup_id = None;
-                    clear_selection(s);
-                    s.page = Page::Matches;
-                    s.notice = format!("已恢复本地模拟快照：{id}。");
-                }
                 Confirmation::DeleteBackup(id) => {
                     existing_backup(s, &id)?;
                     s.data.backups.retain(|backup| backup.id != id);
                     cleanup_preview(s);
-                    s.notice = format!("已删除模拟备份：{id}。");
+                    s.notice = format!("已删除备份：{id}。");
                 }
                 Confirmation::SetRetention(count) => return set_retention(s, count),
             }
@@ -460,6 +459,12 @@ fn dispatch_inner(s: &mut AppState, id: &str, payload: &str, now: i64) -> Result
                 {
                     return Err("对局已不存在，请返回战绩列表".into());
                 }
+                s.link.log_page = s
+                    .display_snapshot()
+                    .matches
+                    .iter()
+                    .find(|m| m.id == match_id && m.log_count.unwrap_or(0) > 0)
+                    .map(|_| 0);
                 s.selected_match_id = Some(match_id.into());
                 s.page = Page::MatchDetail;
                 s.selected_item_id = None;
@@ -484,25 +489,21 @@ fn dispatch_inner(s: &mut AppState, id: &str, payload: &str, now: i64) -> Result
                 s.viewed_backup_id = Some(backup_id.into());
                 s.page = Page::Matches;
                 clear_selection(s);
-                s.notice = format!("正在预览模拟备份 {backup_id}；当前快照保持原样。");
-            } else if let Some(backup_id) = id.strip_prefix("backup:restore:") {
-                existing_backup(s, backup_id)?;
-                s.confirmation = Some(Confirmation::Restore(backup_id.into()));
-                s.notice = "恢复将替换当前本地模拟快照，请确认。".into();
+                s.notice = format!("正在预览备份 {backup_id}；当前快照保持原样。");
             } else if let Some(backup_id) = id.strip_prefix("backup:delete:") {
                 existing_backup(s, backup_id)?;
                 s.confirmation = Some(Confirmation::DeleteBackup(backup_id.into()));
-                s.notice = "将删除这份模拟备份，请确认。".into();
+                s.notice = "将删除这份备份，请确认。".into();
             } else if let Some(backup_id) = id.strip_prefix("backup:export:") {
                 store::validate_backup(existing_backup(s, backup_id)?)?;
                 s.busy = true;
-                s.notice = "正在导出并校验模拟备份…".into();
+                s.notice = "正在导出并校验备份…".into();
                 return Ok(Effect {
                     persist: false,
                     export_backup: Some(backup_id.into()),
                 });
             } else {
-                return Err(format!("当前 UI Demo 未识别事件：{id}"));
+                return Err(format!("未识别事件：{id}"));
             }
         }
     }
@@ -510,9 +511,18 @@ fn dispatch_inner(s: &mut AppState, id: &str, payload: &str, now: i64) -> Result
 }
 
 /// Transactional, error-safe dispatcher. A failed event changes only the notice.
-/// The runtime clones the returned state again when persisting and commits it only
-/// after store::save succeeds, preserving the previous retention policy on I/O errors.
+/// Commit the candidate only after validation and any requested disk write.
 pub fn dispatch(s: &mut AppState, id: &str, payload: &str, now: i64) -> Effect {
+    dispatch_with_save(s, id, payload, now, |_| Ok(()))
+}
+
+pub fn dispatch_with_save(
+    s: &mut AppState,
+    id: &str,
+    payload: &str,
+    now: i64,
+    save: impl FnOnce(&AppState) -> Result<(), String>,
+) -> Effect {
     if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) || payload.len() > 8_192
     {
         s.notice = "事件 ID 或载荷超过边界，请重试。".into();
@@ -522,6 +532,7 @@ pub fn dispatch(s: &mut AppState, id: &str, payload: &str, now: i64) -> Effect {
     match dispatch_inner(&mut candidate, id, payload, now).and_then(|effect| {
         if effect.persist {
             store::validate_data(&candidate.data)?;
+            save(&candidate)?;
         }
         Ok(effect)
     }) {
@@ -534,4 +545,47 @@ pub fn dispatch(s: &mut AppState, id: &str, payload: &str, now: i64) -> Effect {
             Effect::default()
         }
     }
+}
+
+/// Merge a completed device read only after every page has been validated.
+pub fn synced(s: &AppState, mut snapshot: Snapshot, now: i64) -> Result<AppState, String> {
+    store::validate_snapshot(&snapshot)?;
+    if snapshot.source != "vela" || snapshot.captured_at == 0 {
+        return Err("快照来源无效".into());
+    }
+    let old: std::collections::HashMap<_, _> =
+        s.data.snapshot.matches.iter().map(|m| (&m.id, m)).collect();
+    for record in &mut snapshot.matches {
+        if let Some(prior) = old.get(&record.id) {
+            if prior.settled_at == record.settled_at
+                && prior.log_count == record.log_count
+                && prior.started_at == record.started_at
+            {
+                record.logs = prior.logs.clone();
+            }
+        }
+    }
+    let mut next = s.clone();
+    next.data.snapshot = snapshot;
+    next.viewed_backup_id = None;
+    next.confirmation = None;
+    next.page = Page::Matches;
+    next.link.list_page = 0;
+    next.link.log_page = None;
+    next.link.transferring = false;
+    next.connected = true;
+    clear_selection(&mut next);
+    normalize(&mut next.data);
+    next.notice = format!(
+        "同步完成 · {} 场对局 · {} 条库存",
+        next.data.snapshot.matches.len(),
+        next.data.snapshot.inventory.len()
+    );
+    if next.auto_backup_pending && !next.auto_backup_done {
+        create_backup(&mut next, now)?;
+        next.auto_backup_pending = false;
+        next.auto_backup_done = true;
+        next.notice.push_str(" · 已自动备份");
+    }
+    Ok(next)
 }

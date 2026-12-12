@@ -75,6 +75,8 @@ def main() -> None:
                 raise ValueError("Package CRC or member validation failed.")
         report["package"] = {"path": archive.name, "bytes": archive.stat().st_size,
                              "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
+        archive.with_name(archive.name + ".sha256").write_text(
+            f"{report['package']['sha256']}  {archive.name}\n", encoding="ascii")
     report_path = ROOT / "docs" / "validation" / "build.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

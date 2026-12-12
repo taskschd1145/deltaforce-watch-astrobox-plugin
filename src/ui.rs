@@ -1,9 +1,11 @@
 //! Pure, host-native UI rendering. All editable data and routing belong to AppState.
-use crate::contracts::{AppState, Confirmation, DamagePart, Item, MatchRecord, Page};
+use crate::contracts::{
+    AppState, Confirmation, Item, LIVE_VERSION, MatchRecord, PLUGIN_VERSION, Page,
+};
 use crate::state::{format_time, money, outcome_label};
 use crate::view::{Layout, Node};
 
-/// Deliberately small tactical palette, shared by badges, cards and the body diagram.
+/// Deliberately small tactical palette, shared by badges and cards.
 pub mod palette {
     pub const BACKGROUND: &str = "#171b1a";
     pub const PANEL: &str = "#202723";
@@ -136,6 +138,12 @@ fn compartment_label(value: &str) -> &str {
     match value {
         "safe" | "secure" | "safe-container" => "安全箱",
         "backpack" => "背包",
+        "safe_box" => "安全箱",
+        "worn" => "穿戴",
+        "key_bag" => "卡包",
+        "pocket" => "口袋",
+        "chest_rig" => "胸挂",
+        "shared" => "随身",
         "warehouse" => "仓库",
         _ => value,
     }
@@ -196,6 +204,10 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
         return root.child(item_modal(item, layout));
     }
     let content = match state.page {
+        Page::Matches | Page::Services if state.display_snapshot().captured_at == 0 => empty(
+            "暂无设备快照",
+            "在 AstroBox 连接手表，再选择设备并点击「连接游戏」。",
+        ),
         Page::Matches => matches_page(state, layout),
         Page::MatchDetail => match_detail(state, layout),
         Page::Services => services_page(state, layout),
@@ -240,10 +252,10 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
         workspace = workspace.style("padding-bottom", "64px");
     }
     let mut page = col(18).style("flex-grow", "1");
-    // The permanent DEMO subtitle already communicates the launch hint; keep room for records.
-    let is_launch_hint =
-        state.notice == "UI Demo · 所有界面数据均为模拟，点击模拟连接读取示例快照。";
-    if !state.notice.is_empty() && !is_launch_hint {
+    if state.page == Page::Matches || state.page == Page::MatchDetail && state.link.transferring {
+        page = page.child(device_panel(state, layout));
+    }
+    if !state.notice.is_empty() {
         page = page.child(
             text(&state.notice)
                 .style("padding", "12px")
@@ -257,7 +269,7 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
         page = page.child(muted("正在处理本地操作…").prop("role", "status"));
     }
     workspace = workspace.child(page.child(content));
-    if layout == Layout::Desktop {
+    if layout == Layout::Desktop && state.display_snapshot().captured_at > 0 {
         workspace = workspace.child(context_panel(state));
     }
     main = main.child(
@@ -325,15 +337,17 @@ fn header(layout: Layout) -> Node {
                     text("三角洲行动同步器")
                         .style("font-size", if compact { "20px" } else { "24px" }),
                 )
-                .child(muted("UI DEMO · 演示数据")),
+                .child(muted("Vela · 只读同步")),
         )
-        .child(badge("0.1.0", p::INSET))
+        .child(badge(PLUGIN_VERSION, p::INSET))
 }
 fn connection_bar(state: &AppState, layout: Layout) -> Node {
-    let label = if state.connected {
-        "演示连接 · 模拟手表已连接"
+    let label = if state.link.transferring {
+        "正在通信"
+    } else if state.connected {
+        "游戏已连接"
     } else {
-        "未连接手表，数据未更新"
+        "游戏未连接，数据未更新"
     };
     let compact = layout == Layout::Phone;
     let summary = if compact { col(4) } else { row(16) };
@@ -353,8 +367,18 @@ fn connection_bar(state: &AppState, layout: Layout) -> Node {
         )
         .child(muted(format!(
             "快照时间 · {} · 来源 · {}",
-            time(state, Some(state.display_snapshot().captured_at)),
-            state.display_snapshot().source
+            time(
+                state,
+                (state.display_snapshot().captured_at > 0)
+                    .then_some(state.display_snapshot().captured_at)
+            ),
+            state.display_snapshot().device.as_deref().unwrap_or(
+                if state.display_snapshot().captured_at == 0 {
+                    "未同步"
+                } else {
+                    &state.display_snapshot().source
+                }
+            )
         )));
     let mut bar = col(6)
         .style("background", p::INSET)
@@ -433,7 +457,7 @@ fn navigation(state: &AppState, layout: Layout) -> Node {
                 .child(muted("四页工作流"))
                 .child(muted("战绩 → 对局详情"))
                 .child(muted("特勤处 · 本地设置"))
-                .child(muted("LOCAL / DEMO").style("color", p::AMBER)),
+                .child(muted("LOCAL / VELA").style("color", p::AMBER)),
         );
     }
     nav
@@ -469,8 +493,8 @@ fn context_panel(state: &AppState) -> Node {
         )
         .child(
             col(8)
-                .child(muted("演示工作流").style("color", p::AMBER))
-                .child(muted("浏览战绩与伤害 → 检查库存 → 管理本地快照")),
+                .child(muted("只读同步").style("color", p::AMBER))
+                .child(muted("快照保存在本机，断开后仍可查看。")),
         )
 }
 
@@ -524,10 +548,17 @@ fn matches_page(state: &AppState, layout: Layout) -> Node {
             "选择其他模式查看快照中的行动记录。",
         ));
     }
+    let page = list_pager(page, state.link.list_page, filtered.len());
     page.child(
         grid(columns(layout), 12)
             .prop("aria-label", "对局列表")
-            .children(filtered.into_iter().map(|record| match_card(state, record))),
+            .children(
+                filtered
+                    .into_iter()
+                    .skip(state.link.list_page * 24)
+                    .take(24)
+                    .map(|record| match_card(state, record)),
+            ),
     )
 }
 fn match_card(state: &AppState, record: &MatchRecord) -> Node {
@@ -575,8 +606,16 @@ fn match_card(state: &AppState, record: &MatchRecord) -> Node {
             .prop("data-line", "mode-map-difficulty"),
         )
         .child(
-            muted(format!("{}   ↗ 详情", time(state, record.started_at)))
-                .prop("data-line", "started-at"),
+            muted(format!(
+                "{}{}   ↗ 详情",
+                if record.started_at.is_none() && record.settled_at.is_some() {
+                    "结算 "
+                } else {
+                    ""
+                },
+                time(state, record.started_at.or(record.settled_at))
+            ))
+            .prop("data-line", "started-at"),
         )
 }
 fn empty(title: &str, description: &str) -> Node {
@@ -597,12 +636,7 @@ fn match_detail(state: &AppState, layout: Layout) -> Node {
         .child(section_title(
             "COMBAT REPORT / 详情",
             &format!("{} · {}", record.map_name, outcome_label(record)),
-            format!(
-                "{} · {} · {}",
-                mode_label(record),
-                record.difficulty,
-                time(state, record.started_at)
-            ),
+            format!("{} · {}", mode_label(record), record.difficulty),
         ))
         .child(source_label(&record.source));
     let stats = if record.mode == "battlefield" {
@@ -634,9 +668,28 @@ fn match_detail(state: &AppState, layout: Layout) -> Node {
                 ),
                 false,
             ))
-            .child(metric("经验获取", format!("+{} XP", record.xp_gain), false))
+            .child(metric("死亡", record.deaths.to_string(), false))
     };
-    page = page.child(stats);
+    if record.mode == "battlefield" {
+        page = page.child(muted(format!(
+            "对局时长 {}分{:02}秒",
+            record.duration_seconds / 60,
+            record.duration_seconds % 60
+        )));
+    }
+    page = page
+        .child(stats)
+        .child(muted(format!(
+            "开局 {} · 结算 {}",
+            time(state, record.started_at),
+            time(state, record.settled_at)
+        )))
+        .child(
+            grid(2, 10)
+                .child(metric("累计承伤", number(record.damage_taken), false))
+                .child(metric("结束生命", number(record.end_health), false)),
+        );
+    page = page.child(log_panel(state, record));
     let mut loot = panel()
         .prop("aria-label", "战利品明细")
         .child(text("带出物品 / 战利品").style("font-size", "18px"))
@@ -648,116 +701,107 @@ fn match_detail(state: &AppState, layout: Layout) -> Node {
         grid(if layout == Layout::Desktop { 2 } else { 1 }, 10)
             .children(record.loot.iter().map(item_card)),
     );
-    page.child(
-        grid(columns(layout), 16)
-            .child(damage_panel(record))
-            .child(loot),
-    )
+    if record.mode == "operations" {
+        page = page.child(loot)
+    }
+    page
 }
-
-// Canonical game part codes are head/chest/abdomen/arm/leg. Aliases keep older snapshots legible.
-const PARTS: [(&str, &str); 5] = [
-    ("head", "头部"),
-    ("chest", "胸部"),
-    ("abdomen", "腹部"),
-    ("arm", "手臂"),
-    ("leg", "腿部"),
-];
-fn part_is(value: &str, part: &str) -> bool {
-    match part {
-        "head" => matches!(value, "head" | "头部" | "头"),
-        "chest" => matches!(value, "chest" | "thorax" | "胸部" | "胸"),
-        "abdomen" => matches!(value, "abdomen" | "stomach" | "腹部" | "腹"),
-        "arm" => matches!(value, "arm" | "arms" | "手臂" | "双臂"),
-        "leg" => matches!(value, "leg" | "legs" | "腿部" | "双腿"),
-        _ => false,
+fn number(v: Option<u32>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_else(|| "未记录".into())
+}
+fn list_pager(page: Node, index: usize, len: usize) -> Node {
+    let count = len.div_ceil(24);
+    if count <= 1 {
+        return page;
+    }
+    let mut controls = row(8);
+    if index > 0 {
+        controls = controls.child(button("上一页", "list:prev", false))
+    }
+    controls = controls.child(muted(format!("{} / {}", index + 1, count)));
+    if index + 1 < count {
+        controls = controls.child(button("下一页", "list:next", false))
+    }
+    page.child(controls)
+}
+fn log_panel(s: &AppState, m: &MatchRecord) -> Node {
+    let mut p = panel().child(text("对局日志"));
+    let pages = m.log_count.unwrap_or(0).div_ceil(24);
+    if pages == 0 {
+        return p.child(muted("本局无已保存日志，可能未开启或已清理。"));
+    }
+    if let Some(n) = s.link.log_page {
+        if let Some(lines) = m.logs.get(&n) {
+            p = p.children(lines.iter().map(text));
+        } else if s.link.transferring {
+            return p.child(muted("正在读取本页日志…"));
+        } else {
+            p = p.child(muted("此页尚未缓存，请连接对应设备。"))
+        }
+        let mut controls = row(6);
+        if n > 0 {
+            controls = controls.child(button("上一页", format!("log:{}", n - 1), false))
+        }
+        controls = controls.child(muted(format!("{} / {}", n + 1, pages)));
+        if n + 1 < pages {
+            controls = controls.child(button("下一页", format!("log:{}", n + 1), false))
+        }
+        p = p.child(controls);
+        if !m.logs.contains_key(&n) {
+            p = p.child(button("重试", format!("log:{n}"), false))
+        }
+        p
+    } else {
+        p.child(button("查看日志", "log:0", false))
     }
 }
-fn part_damage<'a>(record: &'a MatchRecord, part: &str) -> Option<&'a DamagePart> {
-    record
-        .damage
+fn device_panel(s: &AppState, layout: Layout) -> Node {
+    let mut panel = panel().prop("aria-label", "设备连接").child(
+        row(8)
+            .child(text("手表连接").style("flex-grow", "1"))
+            .child(button("刷新设备", "sync:refresh", false)),
+    );
+    if s.link.devices.is_empty() {
+        return panel.child(muted("未检测到设备，请检查 AstroBox 的连接和设备权限。"));
+    }
+    let mut devices = grid(columns(layout), 6);
+    for d in &s.link.devices {
+        let status = if d.address.is_some() {
+            "在线"
+        } else {
+            "离线"
+        };
+        devices = devices.child(button(
+            format!(
+                "{} · {} · {}",
+                d.name,
+                status,
+                d.key.chars().take(4).collect::<String>()
+            ),
+            format!("sync:select:{}", d.key),
+            d.key == s.link.selected,
+        ));
+    }
+    panel = panel.child(devices);
+    if s.link.transferring {
+        return panel.child(button("取消同步", "sync:disconnect", false));
+    }
+    if s.connected {
+        panel.child(
+            grid(2, 6)
+                .child(button("立即同步", "sync:connect", true))
+                .child(button("断开连接", "sync:disconnect", false)),
+        )
+    } else if s
+        .link
+        .devices
         .iter()
-        .find(|damage| part_is(&damage.part, part))
-}
-fn number(value: Option<u32>) -> String {
-    value
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "—".into())
-}
-fn part_color(record: &MatchRecord, part: &str) -> &'static str {
-    match part_damage(record, part).and_then(|damage| damage.damage_taken) {
-        Some(100..) => p::RED,
-        Some(1..=99) => "#805c16",
-        _ => "#48514d",
+        .any(|d| d.key == s.link.selected && d.address.is_some())
+    {
+        panel.child(button("连接游戏", "sync:connect", true))
+    } else {
+        panel.child(muted("选择在线设备连接游戏，或选择离线设备查看快照。"))
     }
-}
-fn body_block(record: &MatchRecord, part: &str, width: u32, height: u32) -> Node {
-    el("div")
-        .style("width", format!("{width}px"))
-        .style("height", format!("{height}px"))
-        .style("background", part_color(record, part))
-        .style("border", format!("1px solid {}", p::SECONDARY))
-        .style("border-radius", "3px")
-}
-fn body_diagram(record: &MatchRecord) -> Node {
-    col(5)
-        .style("align-items", "center")
-        .style("padding", "12px")
-        .style("background", p::INSET)
-        .prop("aria-label", "五部位人体伤害示意图")
-        .child(body_block(record, "head", 34, 32).prop("data-body-part", "head"))
-        .child(
-            row(5)
-                .style("align-items", "flex-start")
-                .child(body_block(record, "arm", 18, 88).prop("data-body-part", "arm"))
-                .child(
-                    col(5)
-                        .child(body_block(record, "chest", 54, 48).prop("data-body-part", "chest"))
-                        .child(
-                            body_block(record, "abdomen", 54, 34).prop("data-body-part", "abdomen"),
-                        ),
-                )
-                .child(body_block(record, "arm", 18, 88).prop("aria-hidden", "true")),
-        )
-        .child(
-            row(6)
-                .prop("data-body-part", "leg")
-                .child(body_block(record, "leg", 24, 66))
-                .child(body_block(record, "leg", 24, 66)),
-        )
-        .child(muted("累计承伤热区"))
-}
-fn damage_panel(record: &MatchRecord) -> Node {
-    let mut panel = panel()
-        .prop("aria-label", "五部位伤害详情")
-        .child(text("身体状态 / DAMAGE").style("font-size", "18px"))
-        .child(body_diagram(record))
-        .child(muted("累计承伤与结束伤势分别记录；— 表示快照未提供。"));
-    let header = grid(3, 6)
-        .child(muted("部位"))
-        .child(muted("累计承伤"))
-        .child(muted("结束伤势"));
-    panel = panel.child(header);
-    for (part, label) in PARTS {
-        let damage = part_damage(record, part);
-        panel = panel.child(
-            grid(3, 6)
-                .style("padding", "8px 0")
-                .prop("data-damage-part", part)
-                .prop("aria-label", format!("{label}承伤与伤势"))
-                .child(text(label))
-                .child(
-                    text(number(damage.and_then(|damage| damage.damage_taken)))
-                        .prop("data-measure", "damage-taken"),
-                )
-                .child(
-                    text(number(damage.and_then(|damage| damage.injury_at_end)))
-                        .prop("data-measure", "injury-at-end")
-                        .style("color", p::AMBER),
-                ),
-        );
-    }
-    panel
 }
 
 fn services_page(state: &AppState, layout: Layout) -> Node {
@@ -767,7 +811,7 @@ fn services_page(state: &AppState, layout: Layout) -> Node {
             "SPECIAL SERVICES / 02",
             "特勤处",
             format!(
-                "{} · 干员等级 Lv.{} · 累计完成 {} 次行动",
+                "{} · 干员等级 Lv.{} · 成功撤离 {} 次",
                 player.name, player.level, player.completed_runs
             ),
         ))
@@ -781,21 +825,35 @@ fn services_page(state: &AppState, layout: Layout) -> Node {
                 )),
         )
         .child(
-            grid(3, 6).prop("aria-label", "特勤处标签页").children(
-                [
-                    ("库存", "inventory"),
-                    ("设施", "facilities"),
-                    ("部门任务", "missions"),
-                ]
-                .into_iter()
-                .map(|(label, id)| {
-                    button(label, format!("services:{id}"), state.services_tab == id)
-                }),
+            grid(2, 6).prop("aria-label", "特勤处标签页").children(
+                [("库存", "inventory"), ("设施", "facilities")]
+                    .into_iter()
+                    .map(|(label, id)| {
+                        button(label, format!("services:{id}"), state.services_tab == id)
+                    }),
             ),
         );
+    if let Some(xp) = player.experience {
+        page = page.child(muted(format!("本级经验 {xp} · 烽火地带 K/D")));
+        let mut kd = grid(3, 6);
+        for (id, label) in [
+            ("normal", "常规"),
+            ("confidential", "机密"),
+            ("top_secret", "绝密"),
+        ] {
+            if let Some(v) = player.lifetime_kd.get(id) {
+                kd = kd.child(metric(
+                    label,
+                    format!("K/D {:.2}", v.kills as f64 / v.deaths.max(1) as f64),
+                    false,
+                ))
+            }
+        }
+        page = page.child(kd);
+    }
     page = page.child(match state.services_tab.as_str() {
         "facilities" => facilities_page(state, layout),
-        "missions" => missions_page(state, layout),
+
         _ => inventory_page(state, layout),
     });
     page
@@ -864,10 +922,17 @@ fn inventory_page(state: &AppState, layout: Layout) -> Node {
     if items.is_empty() {
         page = page.child(empty("没有匹配的物品", "调整名称、品质或分类后重新查看。"));
     }
+    let page = list_pager(page, state.link.list_page, items.len());
     page.child(
         grid(columns(layout), 10)
             .prop("aria-label", "库存物品网格")
-            .children(items.into_iter().map(item_card)),
+            .children(
+                items
+                    .into_iter()
+                    .skip(state.link.list_page * 24)
+                    .take(24)
+                    .map(item_card),
+            ),
     )
 }
 fn item_card(item: &Item) -> Node {
@@ -950,67 +1015,6 @@ fn facilities_page(state: &AppState, layout: Layout) -> Node {
         )),
     )
 }
-fn missions_page(state: &AppState, layout: Layout) -> Node {
-    let mut page = col(14)
-        .prop("data-services-tab", "missions")
-        .child(section_title(
-            "DEPARTMENT TASKS",
-            "部门任务",
-            "规划演示 · 依据快照展示任务进度与奖励",
-        ))
-        .child(badge("规划演示", "#805c16"))
-        .child(
-            grid(3, 6).children(
-                [
-                    ("全部", "all"),
-                    ("进行中", "pending"),
-                    ("已完成", "completed"),
-                ]
-                .into_iter()
-                .map(|(label, filter)| {
-                    button(
-                        label,
-                        format!("mission:{filter}"),
-                        state.mission_filter == filter,
-                    )
-                }),
-            ),
-        );
-    let missions = state.filtered_missions();
-    if missions.is_empty() {
-        page = page.child(empty("当前筛选下暂无任务", "切换筛选查看其他部门任务。"));
-    }
-    page.child(
-        grid(columns(layout), 12).children(missions.into_iter().map(|mission| {
-            let complete = mission.progress >= mission.target;
-            panel()
-                .prop("data-mission-id", &mission.id)
-                .child(
-                    row(6)
-                        .child(badge(&mission.department, p::GREEN))
-                        .child(badge(if complete { "已完成" } else { "进行中" }, p::INSET)),
-                )
-                .child(text(&mission.title).style("font-size", "18px"))
-                .child(muted(&mission.description))
-                .child(text(format!(
-                    "进度  {} / {}",
-                    mission.progress, mission.target
-                )))
-                .child(
-                    el("progress")
-                        .prop("value", mission.progress.min(mission.target.max(1)))
-                        .prop("max", mission.target.max(1))
-                        .prop("aria-label", format!("{}任务进度", mission.title))
-                        .style("height", "6px")
-                        .style("color", p::GREEN)
-                        .style("background", p::INSET),
-                )
-                .child(text(format!("奖励 · {}", mission.reward)).style("color", p::AMBER))
-                .child(source_label(&mission.source))
-        })),
-    )
-}
-
 fn toggle(label: &str, id: &str, selected: bool) -> Node {
     el("button")
         .text(format!(
@@ -1043,28 +1047,30 @@ fn settings_page(state: &AppState, layout: Layout) -> Node {
     let mut page = col(18).child(section_title(
         "LOCAL CONTROL / 03",
         "设置与本地备份",
-        "管理模拟连接、快照保留与本地备份",
+        "管理设备连接、快照保留与本地备份",
     ));
-    let device = panel()
-        .prop("aria-label", "设备演示卡")
-        .child(
-            row(8)
-                .child(badge("DEMO DEVICE", p::INSET))
-                .child(text("手表连接").style("font-size", "18px")),
-        )
-        .child(text(if state.connected {
-            "演示连接 · 模拟手表"
-        } else {
-            "等待连接 · 模拟手表"
-        }))
-        .child(muted("通过下方开关体验连接状态与界面反馈。"))
-        .child(toggle("模拟设备连接", "device:toggle", state.connected))
-        .child(source_label(&state.display_snapshot().source));
+    let device = device_panel(state, layout);
+    if !state.link.legacy.is_empty() {
+        page = page.child(
+            panel().child(text("旧版演示备份 · 仅供导出")).children(
+                state
+                    .link
+                    .legacy
+                    .iter()
+                    .map(|id| button(format!("导出 {id}"), format!("legacy:{id}"), false)),
+            ),
+        );
+    }
+    if state.link.selected.is_empty() && state.data.schema_version == LIVE_VERSION {
+        return page
+            .child(device)
+            .child(muted("选择设备后可设置本机备份策略。"));
+    }
     let backup_preferences = panel()
         .prop("aria-label", "备份偏好")
         .child(text("备份策略").style("font-size", "18px"))
         .child(toggle(
-            "启动时自动备份",
+            "启动后首次同步自动备份",
             "settings:auto-backup",
             state.data.settings.auto_backup_on_launch,
         ))
@@ -1076,6 +1082,7 @@ fn settings_page(state: &AppState, layout: Layout) -> Node {
                 .prop("value", &state.retention_input)
                 .prop("aria-label", "本地备份保留份数")
                 .prop("min", "1")
+                .prop("max", "50")
                 .style("min-height", "44px")
                 .style("min-width", "44px")
                 .style("padding", "8px 12px")
@@ -1106,13 +1113,13 @@ fn settings_page(state: &AppState, layout: Layout) -> Node {
                         )
                         .child(badge(format!("{} 份", state.data.backups.len()), p::INSET)),
                 )
-                .child(muted("每份快照包含玩家资料、战绩、库存与任务进度。"))
+                .child(muted("快照包括玩家资料、战绩、已缓存日志、库存与设施。"))
                 .child(button("＋ 创建本地备份", "backup:create", true)),
         );
     if state.data.backups.is_empty() {
         page = page.child(empty(
             "快照库已准备就绪",
-            "创建第一份本地备份，保存当前演示数据。",
+            "创建第一份本地备份，保存当前设备快照。",
         ));
     }
     page.child(
@@ -1131,26 +1138,21 @@ fn settings_page(state: &AppState, layout: Layout) -> Node {
                         money(backup.snapshot.player.funds)
                     )))
                     .child(
-                        grid(if layout == Layout::Phone { 2 } else { 4 }, 6).children(
-                            [
-                                ("查看", "view"),
-                                ("恢复", "restore"),
-                                ("导出", "export"),
-                                ("删除", "delete"),
-                            ]
-                            .into_iter()
-                            .map(|(label, action)| {
-                                button(label, format!("backup:{action}:{}", backup.id), false)
-                                    .prop("aria-label", format!("{label}备份 {}", backup.id))
-                                    .style(
-                                        "color",
-                                        if action == "delete" {
-                                            p::AMBER
-                                        } else {
-                                            p::TEXT
-                                        },
-                                    )
-                            }),
+                        grid(if layout == Layout::Phone { 2 } else { 3 }, 6).children(
+                            [("查看", "view"), ("导出", "export"), ("删除", "delete")]
+                                .into_iter()
+                                .map(|(label, action)| {
+                                    button(label, format!("backup:{action}:{}", backup.id), false)
+                                        .prop("aria-label", format!("{label}备份 {}", backup.id))
+                                        .style(
+                                            "color",
+                                            if action == "delete" {
+                                                p::AMBER
+                                            } else {
+                                                p::TEXT
+                                            },
+                                        )
+                                }),
                         ),
                     )
             })),
@@ -1206,8 +1208,8 @@ fn item_modal(item: &Item, layout: Layout) -> Node {
         .child(
             grid(2, 10)
                 .child(metric("持有数量", item.quantity.to_string(), false))
-                .child(metric("单位价值", money(item.unit_value), false))
-                .child(metric("物品总值", money(total_value(item)), true))
+                .child(metric("参考单价", money(item.unit_value), false))
+                .child(metric("参考总值", money(total_value(item)), true))
                 .child(metric("占用格数", item.slots.to_string(), false)),
         )
         .child(text(format!(
@@ -1216,7 +1218,13 @@ fn item_modal(item: &Item, layout: Layout) -> Node {
         )))
         .child(text(format!(
             "锁定状态 · {}",
-            if item.locked { "已锁定" } else { "可用" }
+            if item.compartment != "warehouse" {
+                "不适用"
+            } else if item.locked {
+                "已锁定"
+            } else {
+                "可用"
+            }
         )))
         .child(text(format!(
             "耐久 · {} / {}",
@@ -1228,12 +1236,6 @@ fn item_modal(item: &Item, layout: Layout) -> Node {
 }
 fn confirmation_modal(state: &AppState, confirmation: &Confirmation, layout: Layout) -> Node {
     let (title, description, accept, target) = match confirmation {
-        Confirmation::Restore(id) => (
-            "恢复本地快照",
-            "当前展示的数据将更新为所选备份，设置与备份库继续保留。".into(),
-            "确认恢复",
-            Some(id),
-        ),
         Confirmation::DeleteBackup(id) => (
             "删除这份备份",
             "确认后将从本地快照库移除此记录，当前展示的快照继续保留。".into(),

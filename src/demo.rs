@@ -14,6 +14,7 @@ fn item(
     compartment: &str,
 ) -> Item {
     Item {
+        catalog_id: None,
         id: id.into(),
         name: name.into(),
         quality: quality.into(),
@@ -413,6 +414,7 @@ fn matches() -> Vec<MatchRecord> {
             .map(|v| v.unit_value * u64::from(v.quantity))
             .sum();
         records.push(MatchRecord {
+            settled_at: None, damage_taken: None, end_health: None, log_count: None, logs: Default::default(),
             id: id.into(),
             mode: "operations".into(),
             outcome: outcome.into(),
@@ -442,6 +444,7 @@ fn matches() -> Vec<MatchRecord> {
     .enumerate()
     {
         records.push(MatchRecord {
+            settled_at: None, damage_taken: None, end_health: None, log_count: None, logs: Default::default(),
             id: id.into(),
             mode: "battlefield".into(),
             outcome: outcome.into(),
@@ -478,11 +481,13 @@ fn matches() -> Vec<MatchRecord> {
 pub fn initial_data() -> PersistedData {
     let inventory = inventory();
     let snapshot = Snapshot {
+        device: None,
         schema_version: STORE_VERSION,
         source: "mock".into(),
         captured_at: DEMO_CAPTURED_AT,
         source_game_version: "1.2.2.4".into(),
         player: Player {
+            experience: None, lifetime_kd: Default::default(),
             name: "三角洲演示干员".into(),
             level: 38,
             funds: 3_286_500,
