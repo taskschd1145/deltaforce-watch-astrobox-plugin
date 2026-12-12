@@ -1,4 +1,4 @@
-//! Read-only sync protocol shared by the host adapter and cross-runtime tests.
+//! Device sync protocol shared by the host adapter and cross-runtime tests.
 use crate::{contracts::*, store};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -131,6 +131,10 @@ pub fn digest(text: &str) -> u32 {
 #[serde(rename_all = "camelCase")]
 struct Header {
     game_version: String,
+    #[serde(default)]
+    transfers: u8,
+    #[serde(default)]
+    can_undo: bool,
     inventory: usize,
     matches: usize,
     player: Player,
@@ -160,12 +164,17 @@ pub enum Received {
     Pong,
     Complete(Snapshot),
     Lines(String, u32, Vec<String>),
+    Reply(String),
 }
 
 pub struct Link {
     pub address: String,
     pub key: String,
     pub ready: bool,
+    pub extended: bool,
+    pub can_undo: bool,
+    extra: Option<Value>,
+    queued: Option<crate::transfer::Command>,
     pub deadline: i64,
     pub op: &'static str,
     name: String,
@@ -189,6 +198,10 @@ impl Link {
             name,
             session,
             ready: false,
+            extended: false,
+            can_undo: false,
+            extra: None,
+            queued: None,
             seq: 1,
             op: "hello",
             part: 0,
@@ -204,7 +217,11 @@ impl Link {
         }
     }
     pub fn request(&self) -> String {
-        json!({"v":1,"s":self.session,"n":self.seq,"part":self.part,"op":self.op,"offset":self.offset,"id":self.id}).to_string()
+        let mut msg = json!({"v":1,"s":self.session,"n":self.seq,"part":self.part,"op":self.op,"offset":self.offset,"id":self.id});
+        if let Some(extra) = &self.extra {
+            msg["extra"] = extra.clone()
+        }
+        msg.to_string()
     }
     pub fn bye(&self) -> String {
         json!({"v":1,"s":self.session,"n":self.seq+1,"part":0,"op":"bye"}).to_string()
@@ -223,12 +240,36 @@ impl Link {
         }
     }
     fn next(&mut self, op: &'static str, offset: usize, now: i64) {
+        self.extra = None;
         self.seq += 1;
         self.part = 0;
         self.retries = 0;
         self.op = op;
         self.offset = offset;
         self.deadline = now + TIMEOUT;
+    }
+    pub fn command(&mut self, command: crate::transfer::Command, now: i64) -> Result<bool, String> {
+        if !self.extended {
+            return Err("此操作需要游戏 2.0.0-pre.2 或更新版本".into());
+        }
+        if self.op == "ping" && self.queued.is_none() && self.queued_log.is_none() {
+            self.queued = Some(command);
+            return Ok(false);
+        }
+        if self.op != "idle" {
+            return Err("通信中，请稍后重试".into());
+        }
+        let (op, offset, id, extra) = command;
+        self.next(op, offset, now);
+        self.id = id;
+        self.extra = extra;
+        if matches!(op, "review" | "save-list" | "prepare" | "apply") {
+            self.deadline = now + 90000;
+        }
+        if self.request().len() > 1024 {
+            return Err("发送分片过长".into());
+        }
+        Ok(true)
     }
     pub fn log(&mut self, id: String, page: u32, now: i64) -> Result<(), String> {
         // A detail can open while a keepalive is outstanding. Preserve request order.
@@ -327,6 +368,8 @@ impl Link {
                     return Err("快照过大，请调整手表保留上限".into());
                 }
                 self.ready = true;
+                self.extended = h.transfers == 1;
+                self.can_undo = h.can_undo;
                 self.inventory = h.inventory;
                 self.matches = h.matches;
                 self.draft = Some(Snapshot {
@@ -392,11 +435,22 @@ impl Link {
                     store::validate_snapshot(&snapshot)?;
                     return Ok(Received::Complete(snapshot));
                 }
+                if let Some(command) = self.queued.take() {
+                    self.command(command, now)?;
+                    return Ok(Received::Send);
+                }
                 if let Some((id, page)) = self.queued_log.take() {
                     self.log(id, page, now)?;
                     return Ok(Received::Send);
                 }
                 return Ok(Received::Pong);
+            }
+            "prepare" | "upload" | "review" | "apply" | "dismiss" | "save-list" | "save-read" => {
+                self.op = "idle";
+                self.id.clear();
+                self.extra = None;
+                self.deadline = now + 10000;
+                return Ok(Received::Reply(body));
             }
             _ => return Ok(Received::Ignore),
         }

@@ -203,15 +203,52 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
     if let Some(item) = state.selected_item() {
         return root.child(item_modal(item, layout));
     }
-    let content = match state.page {
-        Page::Matches | Page::Services if state.display_snapshot().captured_at == 0 => empty(
-            "暂无设备快照",
-            "在 AstroBox 连接手表，再选择设备并点击「连接游戏」。",
-        ),
-        Page::Matches => matches_page(state, layout),
-        Page::MatchDetail => match_detail(state, layout),
-        Page::Services => services_page(state, layout),
-        Page::Settings => settings_page(state, layout),
+    let content = if let Some(review) = &state.link.review {
+        let page = state.link.review_page;
+        let mut rows = panel()
+            .child(text("核对手表操作"))
+            .child(muted(format!(
+                "写入设备 · {} · {}",
+                state.data.snapshot.device.as_deref().unwrap_or("Vela"),
+                state.link.selected.chars().take(4).collect::<String>()
+            )))
+            .child(text(&review.summary).style("color", p::AMBER))
+            .child(muted(
+                "请核对下方明细。继续后还需在手表确认，预览两分钟内有效。",
+            ))
+            .children(review.detail.iter().skip(page * 16).take(16).map(text));
+        let pages = review.detail.len().div_ceil(16);
+        if pages > 1 {
+            let mut pager = row(8);
+            if page > 0 {
+                pager = pager.child(button("上一页", "xfer:prev", false))
+            }
+            pager = pager.child(muted(format!("{} / {}", page + 1, pages)));
+            if page + 1 < pages {
+                pager = pager.child(button("下一页", "xfer:next", false))
+            }
+            rows = rows.child(pager);
+        }
+        rows.child(
+            grid(2, 8)
+                .child(button("取消", "xfer:cancel", false))
+                .child(button(
+                    "继续到手表确认",
+                    format!("xfer:apply:{}", review.token),
+                    true,
+                )),
+        )
+    } else {
+        match state.page {
+            Page::Matches | Page::Services if state.display_snapshot().captured_at == 0 => empty(
+                "暂无设备快照",
+                "在 AstroBox 连接手表，再选择设备并点击「连接游戏」。",
+            ),
+            Page::Matches => matches_page(state, layout),
+            Page::MatchDetail => match_detail(state, layout),
+            Page::Services => services_page(state, layout),
+            Page::Settings => settings_page(state, layout),
+        }
     };
     // Native ScrollArea needs an explicit viewport, not an intrinsic content height.
     // These budgets include our own chrome only; height is already the host's render area.
@@ -252,7 +289,9 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
         workspace = workspace.style("padding-bottom", "64px");
     }
     let mut page = col(18).style("flex-grow", "1");
-    if state.page == Page::Matches || state.page == Page::MatchDetail && state.link.transferring {
+    if state.link.review.is_none()
+        && (state.page == Page::Matches || state.page != Page::Settings && state.link.transferring)
+    {
         page = page.child(device_panel(state, layout));
     }
     if !state.notice.is_empty() {
@@ -337,7 +376,7 @@ fn header(layout: Layout) -> Node {
                     text("三角洲行动同步器")
                         .style("font-size", if compact { "20px" } else { "24px" }),
                 )
-                .child(muted("Vela · 只读同步")),
+                .child(muted("Vela · 游戏同步")),
         )
         .child(badge(PLUGIN_VERSION, p::INSET))
 }
@@ -493,7 +532,7 @@ fn context_panel(state: &AppState) -> Node {
         )
         .child(
             col(8)
-                .child(muted("只读同步").style("color", p::AMBER))
+                .child(muted("离线快照").style("color", p::AMBER))
                 .child(muted("快照保存在本机，断开后仍可查看。")),
         )
 }
@@ -918,7 +957,23 @@ fn inventory_page(state: &AppState, layout: Layout) -> Node {
             ),
         );
     let items = state.filtered_inventory();
-    page = page.child(muted(format!("库存物品 · {} 类", items.len())));
+    let enabled = state.connected
+        && state.link.extended
+        && !state.link.transferring
+        && state.viewed_backup_id.is_none();
+    if enabled {
+        let count: u64 = state.link.sale.values().map(|q| u64::from(*q)).sum();
+        let mut selection=panel().child(text(format!("批量出售 · 已选 {} 条，共 {count} 件",state.link.sale.len())))
+            .child(muted("勾选后可调整数量。全选会选中对应范围内的全部数量，跳过锁定物资。切换筛选时保留已选项。"))
+            .child(grid(3,6).child(button("全选本页","sale:page",false)).child(button("全选筛选结果","sale:filtered",false)).child(button("清空选择","sale:clear",false)));
+        if count > 0 {
+            selection = selection.child(button("核对售价和明细", "xfer:sale", true))
+        }
+        page = page.child(selection);
+    } else if state.viewed_backup_id.is_none() && !state.link.transferring {
+        page = page.child(muted("连接游戏 2.0.0-pre.2 或更高版本后可批量出售。"));
+    }
+    page = page.child(muted(format!("库存物品 · {} 条", items.len())));
     if items.is_empty() {
         page = page.child(empty("没有匹配的物品", "调整名称、品质或分类后重新查看。"));
     }
@@ -931,7 +986,59 @@ fn inventory_page(state: &AppState, layout: Layout) -> Node {
                     .into_iter()
                     .skip(state.link.list_page * 24)
                     .take(24)
-                    .map(item_card),
+                    .map(|item| {
+                        let card = item_card(item);
+                        if !enabled || item.locked || item.catalog_id.is_none() {
+                            return card;
+                        }
+                        let n = state.link.sale.get(&item.id).copied().unwrap_or(0);
+                        let mut group = col(5).child(card).child(button(
+                            if n > 0 {
+                                format!("☑ 已选 {n} 件")
+                            } else {
+                                "☐ 选择出售".into()
+                            },
+                            format!("sale:toggle:{}", item.id),
+                            n > 0,
+                        ));
+                        if n > 0 && item.quantity > 1 {
+                            group = group
+                                .child(
+                                    grid(3, 4)
+                                        .child(button(
+                                            "−",
+                                            format!("sale:minus:{}", item.id),
+                                            false,
+                                        ))
+                                        .child(
+                                            el("input")
+                                                .event(format!("sale:count:{}", item.id))
+                                                .prop("type", "number")
+                                                .prop("min", "0")
+                                                .prop("max", item.quantity)
+                                                .prop("value", n)
+                                                .prop(
+                                                    "aria-label",
+                                                    format!("{}出售数量", item.name),
+                                                )
+                                                .style("min-height", "44px")
+                                                .style("background", p::INSET)
+                                                .style("color", p::TEXT),
+                                        )
+                                        .child(button(
+                                            "+",
+                                            format!("sale:plus:{}", item.id),
+                                            false,
+                                        )),
+                                )
+                                .child(button(
+                                    "选择全部数量",
+                                    format!("sale:all:{}", item.id),
+                                    false,
+                                ));
+                        }
+                        group
+                    }),
             ),
     )
 }
@@ -961,16 +1068,20 @@ fn item_card(item: &Item) -> Node {
         .child(text(&item.name).style("font-size", "15px"))
         .child(
             text(format!(
-                "×{} · 总值 {}",
+                "×{} · 参考总值 {}",
                 item.quantity,
                 money(total_value(item))
             ))
             .style("color", p::AMBER),
         )
         .child(muted(format!(
-            "{} · {} 格{}",
+            "{} · {} 格{}{}",
             compartment_label(&item.compartment),
             item.slots,
+            match (item.durability, item.max_durability) {
+                (Some(n), Some(max)) => format!(" · 耐久 {n}/{max}"),
+                _ => String::new(),
+            },
             if item.locked { " · 已锁定" } else { "" }
         )))
 }
@@ -1066,6 +1177,28 @@ fn settings_page(state: &AppState, layout: Layout) -> Node {
             .child(device)
             .child(muted("选择设备后可设置本机备份策略。"));
     }
+    let can_transfer = state.connected
+        && state.link.extended
+        && !state.link.transferring
+        && state.viewed_backup_id.is_none();
+    let mut portable = panel()
+        .child(text("手表存档"))
+        .child(muted(
+            "完整存档含当前进度、设置、战绩和日志。导入会替换游戏存档，可回退至上一次切换前。",
+        ))
+        .child(muted("快照仅支持恢复仓库、资金与设施，并重置配装选择。"));
+    if can_transfer {
+        portable = portable.child(
+            grid(2, 8)
+                .child(button("导出完整存档", "xfer:download", false))
+                .child(button("导入到手表", "xfer:import", true)),
+        );
+        if state.link.can_undo {
+            portable = portable.child(button("回退存档", "xfer:undo", false));
+        }
+    } else {
+        portable = portable.child(muted("请退出预览并连接游戏 2.0.0-pre.2 或更高版本。"))
+    }
     let backup_preferences = panel()
         .prop("aria-label", "备份偏好")
         .child(text("备份策略").style("font-size", "18px"))
@@ -1102,6 +1235,7 @@ fn settings_page(state: &AppState, layout: Layout) -> Node {
                 .child(device)
                 .child(backup_preferences),
         )
+        .child(portable)
         .child(
             panel()
                 .child(
@@ -1126,7 +1260,7 @@ fn settings_page(state: &AppState, layout: Layout) -> Node {
         col(12)
             .prop("aria-label", "本地备份列表")
             .children(state.data.backups.iter().map(|backup| {
-                panel()
+                let card = panel()
                     .prop("data-backup-id", &backup.id)
                     .child(text(time(state, Some(backup.created_at))).style("font-size", "18px"))
                     .child(muted(format!("{} · {}", backup.device_name, backup.id)))
@@ -1154,7 +1288,16 @@ fn settings_page(state: &AppState, layout: Layout) -> Node {
                                         )
                                 }),
                         ),
-                    )
+                    );
+                if can_transfer && backup.source == "vela" {
+                    card.child(button(
+                        "将物资导入手表",
+                        format!("xfer:assets:{}", backup.id),
+                        false,
+                    ))
+                } else {
+                    card
+                }
             })),
     )
 }

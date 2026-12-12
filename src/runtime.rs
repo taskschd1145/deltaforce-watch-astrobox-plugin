@@ -3,6 +3,7 @@ use crate::{
     contracts::*,
     export, state, store,
     sync::{self, Link, PACKAGE, Received},
+    transfer::{Command, Step, Transfer},
     ui,
     view::Node,
 };
@@ -21,6 +22,9 @@ use exports::astrobox::psys_plugin_v4::{event, lifecycle};
 struct Runtime {
     state: AppState,
     link: Option<Link>,
+    transfer: Option<Transfer>,
+    portable: Option<Vec<u8>>,
+    applied: bool,
     generation: u64,
     refresh_id: u64,
     setup_deadline: Option<i64>,
@@ -54,6 +58,9 @@ impl Runtime {
             state,
             legacy,
             link: None,
+            transfer: None,
+            portable: None,
+            applied: false,
             generation: 0,
             refresh_id: 0,
             setup_deadline: None,
@@ -378,6 +385,9 @@ async fn export_record(id: &str) -> Result<String, String> {
         .rev()
         .collect();
     let file_name = format!("deltaforce-sync-{}-{time}-{short_id}.json", record.source);
+    save_bytes(file_name, bytes).await
+}
+async fn save_bytes(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
     let session = dialog::save_file_start(dialog::FilterConfig {
         multiple: false,
         extensions: vec!["json".into()],
@@ -411,6 +421,12 @@ fn disconnect(rt: &mut Runtime, notice: String) -> Option<(String, String)> {
     rt.generation += 1;
     rt.setup_deadline = None;
     rt.state.connected = false;
+    rt.state.link.sale.clear();
+    rt.state.link.review = None;
+    rt.state.link.extended = false;
+    rt.state.link.can_undo = false;
+    rt.transfer = None;
+    rt.applied = false;
     rt.state.link.transferring = false;
     rt.state.notice = notice;
     rt.link.take().map(|l| (l.address.clone(), l.bye()))
@@ -418,7 +434,14 @@ fn disconnect(rt: &mut Runtime, notice: String) -> Option<(String, String)> {
 fn fail(generation: u64, notice: String) {
     update(|rt| {
         if rt.generation == generation {
-            disconnect(rt, notice);
+            let message = if rt.applied {
+                format!("手表已保存，刷新失败，请重新连接。{notice}")
+            } else if matches!(rt.transfer, Some(Transfer::Apply)) {
+                format!("{notice} 请重新连接核对存档与余额，勿重复提交。")
+            } else {
+                notice
+            };
+            disconnect(rt, message);
         }
     });
     render_current()
@@ -601,7 +624,11 @@ fn consume(rt: &mut Runtime, payload: &str) -> Result<(bool, bool), String> {
     match link.receive(payload, stamp)? {
         Received::Ignore | Received::Pong => Ok((false, false)),
         Received::Send => {
-            let notice = link.progress();
+            let notice = rt
+                .transfer
+                .as_ref()
+                .map(Transfer::notice)
+                .unwrap_or_else(|| link.progress());
             let repaint = link.op != "ping" && rt.state.notice != notice;
             if repaint {
                 rt.state.notice = notice
@@ -610,12 +637,68 @@ fn consume(rt: &mut Runtime, payload: &str) -> Result<(bool, bool), String> {
             Ok((true, repaint))
         }
         Received::Complete(snapshot) => {
-            let next = state::synced(&rt.state, snapshot, stamp)?;
+            let mut next = state::synced(&rt.state, snapshot, stamp)?;
+            next.link.extended = link.extended;
+            next.link.can_undo = link.can_undo;
+            if rt.applied {
+                next.notice = format!("手表已保存 · {}", next.notice);
+                next.page = rt.state.page;
+            }
             sync::save_device(Path::new("."), &next)?;
+            rt.applied = false;
             if next.auto_backup_done {
                 rt.backed_up.insert(next.link.selected.clone());
             }
             rt.state = next;
+            Ok((false, true))
+        }
+        Received::Reply(body) => {
+            let flow = rt.transfer.as_mut().ok_or("传输已取消")?;
+            let step = flow.advance(&body, &rt.state.data.snapshot.source_game_version, stamp)?;
+            if let Step::Next(command) = step {
+                let notice = flow.notice();
+                let paint = rt.state.notice != notice;
+                rt.state.notice = notice;
+                return Ok((link.command(command, stamp)?, paint));
+            }
+            rt.transfer = None;
+            rt.state.link.transferring = false;
+            match step {
+                Step::Confirm(review) => {
+                    rt.state.notice.clear();
+                    rt.state.link.review_page = 0;
+                    rt.state.link.review = Some(review);
+                }
+                Step::Export(bytes) => {
+                    rt.state.notice = "完整存档已读取，请选择保存位置。".into();
+                    rt.state.busy = true;
+                    rt.portable = Some(bytes);
+                }
+                Step::Cancelled => rt.state.notice = "操作已取消，手表数据未修改。".into(),
+                Step::Applied => {
+                    rt.applied = true;
+                    rt.state.connected = false;
+                    rt.state.link.transferring = true;
+                    rt.state.link.sale.clear();
+                    rt.state.notice = "手表已保存，正在重新读取…".into();
+                    // A fresh session pins the new revision. No second launch or
+                    // replay of a write if the subsequent refresh is interrupted.
+                    let session = format!("{:x}-{:x}-r", stamp, rt.generation);
+                    *link = Link::start(
+                        link.address.clone(),
+                        rt.state
+                            .data
+                            .snapshot
+                            .device
+                            .clone()
+                            .unwrap_or_else(|| "Vela 设备".into()),
+                        session,
+                        stamp,
+                    );
+                    return Ok((true, true));
+                }
+                Step::Next(_) => unreachable!(),
+            }
             Ok((false, true))
         }
         Received::Lines(id, page, lines) => {
@@ -634,6 +717,126 @@ fn consume(rt: &mut Runtime, payload: &str) -> Result<(bool, bool), String> {
             rt.state = next;
             Ok((false, true))
         }
+    }
+}
+fn start_transfer(rt: &mut Runtime, (flow, command): (Transfer, Command)) -> Result<bool, String> {
+    let link = rt.link.as_mut().ok_or("请连接游戏")?;
+    let send_now = link.command(command, now())?;
+    rt.state.link.review = None;
+    rt.state.link.transferring = true;
+    rt.state.notice = flow.notice();
+    rt.transfer = Some(flow);
+    Ok(send_now)
+}
+fn available(rt: &Runtime) -> bool {
+    let s = &rt.state;
+    s.connected
+        && s.link.extended
+        && !s.link.transferring
+        && s.confirmation.is_none()
+        && s.selected_item_id.is_none()
+        && s.viewed_backup_id.is_none()
+        && !s.busy
+}
+fn handle_action(rt: &mut Runtime, id: &str, payload: &str) -> Result<bool, String> {
+    if !available(rt) {
+        return Ok(false);
+    }
+    let task = if let Some(ref review) = rt.state.link.review {
+        match id {
+            "xfer:prev" => {
+                rt.state.link.review_page = rt.state.link.review_page.saturating_sub(1);
+                return Ok(false);
+            }
+            "xfer:next" => {
+                rt.state.link.review_page =
+                    (rt.state.link.review_page + 1).min(review.detail.len().saturating_sub(1) / 16);
+                return Ok(false);
+            }
+            "xfer:cancel" => Transfer::decision(None),
+            _ if id.strip_prefix("xfer:apply:") == Some(&review.token) => {
+                Transfer::decision(Some(review.token.clone()))
+            }
+            _ => return Ok(false),
+        }
+    } else if id.starts_with("sale:") {
+        state::sale_selection(&mut rt.state, id, payload)?;
+        return Ok(false);
+    } else if id == "xfer:sale"
+        && rt.state.page == Page::Services
+        && rt.state.services_tab == "inventory"
+    {
+        Transfer::sale(&rt.state)?
+    } else if rt.state.page == Page::Settings {
+        match id {
+            "xfer:download" => Transfer::download(),
+            "xfer:undo" if rt.state.link.can_undo => Transfer::undo(),
+            _ => {
+                let key = id.strip_prefix("xfer:assets:").ok_or("无效的操作")?;
+                let backup = rt
+                    .state
+                    .data
+                    .backups
+                    .iter()
+                    .find(|b| b.id == key)
+                    .ok_or("备份已变化")?;
+                Transfer::assets(backup)?
+            }
+        }
+    } else {
+        return Ok(false);
+    };
+    start_transfer(rt, task)
+}
+async fn transfer_action(id: &str, payload: &str) {
+    let generation = update(|rt| rt.generation);
+    let result = if id == "xfer:import" {
+        let allowed = update(|rt| {
+            if !available(rt) || rt.state.link.review.is_some() || rt.state.page != Page::Settings {
+                return false;
+            }
+            rt.state.busy = true;
+            true
+        });
+        if !allowed {
+            return;
+        }
+        render_current();
+        let picked = dialog::pick_file(
+            dialog::PickConfig {
+                read: true,
+                copy_to: None,
+            },
+            dialog::FilterConfig {
+                multiple: false,
+                extensions: vec!["json".into()],
+                default_directory: String::new(),
+                default_file_name: String::new(),
+            },
+        )
+        .await;
+        update(|rt| {
+            rt.state.busy = false;
+            if generation != rt.generation || !available(rt) {
+                return Ok(false);
+            }
+            let file = picked.map_err(|e| format!("无法打开文件：{e}"))?;
+            if file.name.is_empty() && file.data.is_empty() {
+                rt.state.notice = "已取消选择文件".into();
+                return Ok(false);
+            }
+            start_transfer(rt, Transfer::import(&file.data)?)
+        })
+    } else {
+        update(|rt| handle_action(rt, id, payload))
+    };
+    let again = result.unwrap_or_else(|e| {
+        update(|rt| rt.state.notice = e);
+        false
+    });
+    render_current();
+    if again {
+        send(generation).await
     }
 }
 async fn controls(id: &str) {
@@ -706,7 +909,12 @@ async fn controls(id: &str) {
             return old;
         }
         if id == "sync:disconnect" {
-            return disconnect(rt, "同步已断开，当前快照已保留。".into());
+            let notice = if matches!(rt.transfer, Some(Transfer::Apply)) || rt.applied {
+                "同步已断开，请重新连接以核对手表最新存档和余额。"
+            } else {
+                "同步已断开，当前快照已保留。"
+            };
+            return disconnect(rt, notice.into());
         }
         None
     });
@@ -731,6 +939,16 @@ impl event::Guest for Synchronizer {
                     Ok((again, repaint)) => {
                         if repaint {
                             render_current()
+                        }
+                        if let Some(bytes) = update(|rt| rt.portable.take()) {
+                            let saved =
+                                save_bytes(format!("deltaforce-save-{}.json", now()), bytes).await;
+                            update(|rt| {
+                                rt.state.busy = false;
+                                rt.state.notice =
+                                    saved.unwrap_or_else(|e| format!("存档导出未完成：{e}"));
+                            });
+                            render_current();
                         }
                         if again {
                             send(g).await
@@ -792,6 +1010,13 @@ impl event::Guest for Synchronizer {
         String::new()
     }
     async fn on_ui_event(event_id: String, _event: host_ui::Event, payload: String) -> String {
+        if event_id.starts_with("xfer:") || event_id.starts_with("sale:") {
+            transfer_action(&event_id, &payload).await;
+            return String::new();
+        }
+        if update(|rt| rt.state.link.review.is_some()) {
+            return String::new();
+        }
         if event_id.starts_with("sync:") || event_id.starts_with("log:") {
             controls(&event_id).await;
             return String::new();

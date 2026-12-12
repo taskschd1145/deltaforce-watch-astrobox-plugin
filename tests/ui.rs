@@ -71,7 +71,7 @@ fn renders_every_breakpoint_and_four_pages_with_native_styles() {
             assert_eq!(tree.props.get("data-layout").map(String::as_str), Some(expected_layout));
             let labels = all_text(&tree);
             assert!(labels.contains("三角洲行动同步器"));
-            assert!(labels.contains("Vela · 只读同步"));
+            assert!(labels.contains("Vela · 游戏同步"));
             assert!(labels.contains("游戏未连接，数据未更新"));
             assert!(labels.contains(&format_time(Some(state.data.snapshot.captured_at), state.timezone_offset_minutes)));
             assert!(labels.contains(&format!("来源 · {}", state.data.snapshot.source)));
@@ -120,7 +120,7 @@ fn compact_chrome_preserves_status_metadata_and_reserves_feedback_for_real_notic
         let metadata = all_text(&summary.children[1]);
         assert!(metadata.contains(&format_time(Some(state.data.snapshot.captured_at), state.timezone_offset_minutes)));
         assert!(metadata.contains(&format!("来源 · {}", state.data.snapshot.source)));
-        assert!(all_text(&tree).contains("Vela · 只读同步"));
+        assert!(all_text(&tree).contains("Vela · 游戏同步"));
         assert!(!walk(&tree).iter().any(|node| node.props.get("aria-label").map(String::as_str) == Some("操作反馈")));
     }
     assert_eq!(state.notice, original_notice, "compact launch chrome is presentation-only");

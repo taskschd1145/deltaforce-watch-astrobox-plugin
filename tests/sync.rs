@@ -100,6 +100,7 @@ fn replay_real_watch_frames_with_log_cache_backup_and_reconnect() {
                 }
             }
             Received::Pong => assert_eq!(req["op"], "ping"),
+            Received::Reply(_) => panic!("unexpected transfer"),
             Received::Ignore => panic!("ignored frame {index}"),
         }
         assert!(matches!(l.receive(&raw, NOW), Ok(Received::Ignore)));

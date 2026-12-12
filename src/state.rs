@@ -196,7 +196,7 @@ pub fn outcome_label(record: &MatchRecord) -> &'static str {
     }
 }
 
-fn input_text(payload: &str, limit: usize) -> Result<String, String> {
+pub(crate) fn input_text(payload: &str, limit: usize) -> Result<String, String> {
     let trimmed = payload.trim();
     let value = match serde_json::from_str::<Value>(trimmed) {
         Ok(Value::String(value)) => value,
@@ -573,6 +573,8 @@ pub fn synced(s: &AppState, mut snapshot: Snapshot, now: i64) -> Result<AppState
     next.link.list_page = 0;
     next.link.log_page = None;
     next.link.transferring = false;
+    next.link.sale.clear();
+    next.link.review = None;
     next.connected = true;
     clear_selection(&mut next);
     normalize(&mut next.data);
@@ -588,4 +590,74 @@ pub fn synced(s: &AppState, mut snapshot: Snapshot, now: i64) -> Result<AppState
         next.notice.push_str(" · 已自动备份");
     }
     Ok(next)
+}
+
+/// Selection is session-only and keyed by the exact row (including durability).
+pub fn sale_selection(s: &mut AppState, id: &str, payload: &str) -> Result<(), String> {
+    if !s.connected
+        || !s.link.extended
+        || s.viewed_backup_id.is_some()
+        || s.page != Page::Services
+        || s.services_tab != "inventory"
+    {
+        return Err("请连接支持出售的游戏并退出备份预览".into());
+    }
+    match id {
+        "sale:clear" => s.link.sale.clear(),
+        "sale:page" | "sale:filtered" => {
+            let current = id == "sale:page";
+            let rows: Vec<_> = s
+                .filtered_inventory()
+                .into_iter()
+                .skip(if current { s.link.list_page * 24 } else { 0 })
+                .take(if current { 24 } else { usize::MAX })
+                .filter(|i| !i.locked && i.catalog_id.is_some())
+                .map(|i| (i.id.clone(), i.quantity))
+                .collect();
+            for (key, n) in rows {
+                s.link.sale.insert(key, n);
+            }
+        }
+        _ => {
+            let (op, key) = id
+                .strip_prefix("sale:")
+                .and_then(|v| v.split_once(':'))
+                .ok_or("无效选择")?;
+            let item = s
+                .data
+                .snapshot
+                .inventory
+                .iter()
+                .find(|i| i.id == key && !i.locked && i.catalog_id.is_some())
+                .ok_or("物资已锁定或不在仓库")?;
+            let old = s.link.sale.get(key).copied().unwrap_or(0);
+            let n = match op {
+                "toggle" => {
+                    if old > 0 {
+                        0
+                    } else {
+                        1
+                    }
+                }
+                "all" => item.quantity,
+                "minus" => old.saturating_sub(1),
+                "plus" => old.saturating_add(1).min(item.quantity),
+                "count" => input_text(payload, 12)?
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| "请输入有效的出售数量")?,
+                _ => return Err("无效选择".into()),
+            };
+            if n > item.quantity {
+                return Err(format!("最多可选 {} 件", item.quantity));
+            }
+            if n == 0 {
+                s.link.sale.remove(key);
+            } else {
+                s.link.sale.insert(key.into(), n);
+            }
+        }
+    }
+    s.notice.clear();
+    Ok(())
 }
