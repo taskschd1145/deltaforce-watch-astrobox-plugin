@@ -111,6 +111,12 @@ fn section_title(kicker: &str, title: &str, detail: impl Into<String>) -> Node {
         .child(muted(detail))
 }
 fn metric(label: &str, value: impl Into<String>, accent: bool) -> Node {
+    let value = value.into();
+    let size = match value.chars().count() {
+        0..=8 => "22px",
+        9..=11 => "18px",
+        _ => "14px",
+    };
     col(8)
         .style("background", p::INSET)
         .style("padding", "12px")
@@ -118,7 +124,7 @@ fn metric(label: &str, value: impl Into<String>, accent: bool) -> Node {
         .child(muted(label))
         .child(
             text(value)
-                .style("font-size", "22px")
+                .style("font-size", size)
                 .style("color", if accent { p::AMBER } else { p::TEXT }),
         )
 }
@@ -171,6 +177,7 @@ fn page_label(page: Page) -> &'static str {
 /// No IO, device calls, mutation, assets, browser CSS or random values enter this function.
 pub fn render(state: &AppState, width: u32, height: u32) -> Node {
     let layout = Layout::for_width(width);
+    let phone = layout == Layout::Phone;
     let layout_id = match layout {
         Layout::Phone => "phone",
         Layout::Tablet => "tablet",
@@ -183,7 +190,7 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
         .style("width", "100%")
         .style(
             "height",
-            if height == 0 {
+            if phone || height == 0 {
                 "100%".into()
             } else {
                 format!("{height}px")
@@ -193,9 +200,9 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
         .prop("data-layout", layout_id)
         .prop("aria-label", layout.label())
         .prop("data-page", page_label(state.page));
-    root = root
-        .child(header(layout))
-        .child(connection_bar(state, layout));
+    if !phone {
+        root = root.child(header()).child(connection_bar(state, layout));
+    }
     // Modal rendering exposes only its own actions, including to accessibility/event traversal.
     if let Some(confirmation) = &state.confirmation {
         return root.child(confirmation_modal(state, confirmation, layout));
@@ -250,42 +257,30 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
             Page::Settings => settings_page(state, layout),
         }
     };
-    // Native ScrollArea needs an explicit viewport, not an intrinsic content height.
-    // These budgets include our own chrome only; height is already the host's render area.
-    let chrome_budget = if layout == Layout::Phone {
-        88 + 64 + 64
-    } else {
-        96 + 44
-    };
+    // Only the wide layout has a fixed header above the workspace.
     let preview_budget = if state.viewed_backup_id.is_some() {
         88
     } else {
         0
     };
-    let scroll_height = (height > 0).then(|| height.saturating_sub(chrome_budget + preview_budget));
+    let scroll_height = (!phone && height > 0).then(|| height.saturating_sub(140 + preview_budget));
     let mut main = el("scroll-area")
         .style("flex-grow", "1")
-        .style("min-height", "0")
         .prop("aria-label", format!("{}内容", page_label(state.page)));
+    if !phone {
+        main = main.style("min-height", "0");
+    }
     if let Some(pixels) = scroll_height {
         main = main
             .style("height", format!("{pixels}px"))
             .style("max-height", format!("{pixels}px"));
     }
-    let mut workspace = row(20)
-        .style("align-items", "flex-start")
-        .style(
-            "padding",
-            if layout == Layout::Phone {
-                "16px 12px"
-            } else {
-                "24px"
-            },
-        )
-        .style("width", "100%")
-        .style("max-width", "1280px")
-        .prop("data-content-layout", "true");
-    let mut page = col(18).style("flex-grow", "1");
+    let mut page = col(if phone { 12 } else { 18 }).style("flex-grow", "1");
+    if phone {
+        page = page
+            .style("width", "100%")
+            .child(connection_bar(state, layout));
+    }
     if state.link.review.is_none()
         && (state.page == Page::Matches || state.page != Page::Settings && state.link.transferring)
     {
@@ -294,7 +289,7 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
     if !state.notice.is_empty() {
         page = page.child(
             text(&state.notice)
-                .style("padding", "12px")
+                .style("padding", if phone { "8px 10px" } else { "12px" })
                 .style("background", p::INSET)
                 .style("border", format!("1px solid {}", p::LINE))
                 .prop("role", "status")
@@ -304,7 +299,33 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
     if state.busy {
         page = page.child(muted("正在处理本地操作…").prop("role", "status"));
     }
-    workspace = workspace.child(page.child(content));
+    page = page.child(content);
+    if phone {
+        // Give the entire available host viewport to exactly two siblings. Never
+        // subtract guessed header heights from get_render_size(). A native scroller
+        // can shrink to the remaining space. If a host treats it as a plain block,
+        // its automatic minimum keeps the footer after the content, not over it.
+        let scroll = main.style("width", "100%").child(
+            page.style("padding", "0 10px 14px")
+                .prop("data-content-layout", "true"),
+        );
+        // Some plugin windows provide a render height but no percentage-height
+        // ancestor. Keep short pages at least as tall as that viewport.
+        if height > 0 {
+            root = root.style("min-height", format!("{height}px"));
+        }
+        return root
+            .prop("aria-label", "主工作区")
+            .child(scroll)
+            .child(navigation(state, layout));
+    }
+    let mut workspace = row(20)
+        .style("align-items", "flex-start")
+        .style("padding", "24px")
+        .style("width", "100%")
+        .style("max-width", "1280px")
+        .prop("data-content-layout", "true");
+    workspace = workspace.child(page);
     if layout == Layout::Desktop && state.display_snapshot().captured_at > 0 {
         workspace = workspace.child(context_panel(state));
     }
@@ -322,31 +343,18 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
         .style("min-height", "0")
         .prop("aria-label", "主工作区");
     if let Some(pixels) = scroll_height {
-        let body_pixels = if layout == Layout::Phone {
-            pixels.saturating_add(64)
-        } else {
-            pixels
-        };
         body = body
-            .style("height", format!("{body_pixels}px"))
-            .style("max-height", format!("{body_pixels}px"))
+            .style("height", format!("{pixels}px"))
+            .style("max-height", format!("{pixels}px"))
             .style("flex-grow", "0")
             .style("flex-shrink", "0");
     }
-    if layout == Layout::Phone {
-        body = body.style("flex-direction", "column")
-            .child(main)
-            .child(navigation(state, layout));
-    } else {
-        body = body.child(navigation(state, layout)).child(main);
-    }
-    root.child(body)
+    root.child(body.child(navigation(state, layout)).child(main))
 }
 
-fn header(layout: Layout) -> Node {
-    let compact = layout == Layout::Phone;
+fn header() -> Node {
     row(12)
-        .style("padding", if compact { "10px 12px" } else { "12px 24px" })
+        .style("padding", "12px 24px")
         .style("flex-shrink", "0")
         .style("border", format!("1px solid {}", p::LINE))
         .prop("aria-label", "应用标题")
@@ -362,10 +370,7 @@ fn header(layout: Layout) -> Node {
         .child(
             col(5)
                 .style("flex-grow", "1")
-                .child(
-                    text("三角洲行动同步器")
-                        .style("font-size", if compact { "20px" } else { "24px" }),
-                )
+                .child(text("三角洲行动同步器").style("font-size", "24px"))
                 .child(muted("Vela · 游戏同步")),
         )
         .child(badge(PLUGIN_VERSION, p::INSET))
@@ -380,20 +385,19 @@ fn connection_bar(state: &AppState, layout: Layout) -> Node {
     };
     let compact = layout == Layout::Phone;
     let summary = if compact { col(4) } else { row(16) };
+    let status = text(format!("● {label}"))
+        .style("color", if state.connected { "#9ed7af" } else { p::AMBER })
+        .style("flex-grow", "1");
+    let status = if compact {
+        row(6)
+            .child(status.style("font-size", "13px"))
+            .child(badge(PLUGIN_VERSION, p::PANEL))
+    } else {
+        status
+    };
     let summary = summary
         .prop("data-connection-summary", "true")
-        .child(
-            text(format!("● {label}"))
-                .style(
-                    "color",
-                    if state.connected {
-                        p::SECONDARY
-                    } else {
-                        p::AMBER
-                    },
-                )
-                .style("flex-grow", "1"),
-        )
+        .child(status)
         .child(muted(format!(
             "快照时间 · {} · 来源 · {}",
             time(
@@ -438,25 +442,20 @@ fn navigation(state: &AppState, layout: Layout) -> Node {
         ("03", "设置", "settings"),
     ];
     if layout == Layout::Phone {
-        return grid(3, 6)
-            .style("height", "64px")
-            .style("max-height", "64px")
-            .style("width", "100%")
-            .style("box-sizing", "border-box")
-            .style("padding", "4px 12px")
+        return row(6)
+            .style("padding", "8px 10px")
             .style("background", p::INSET)
             .style("flex-shrink", "0")
             .prop("aria-label", "底部主导航")
             .prop("data-navigation", "bottom")
-            .children(
-                entries
-                    .into_iter()
-                    .map(|(_, label, id)| button(label, format!("nav:{id}"), active == id)
-                        .style("height", "44px")
-                        .style("min-height", "44px")
-                        .style("padding", "4px")
-                        .style("font-size", "12px")),
-            );
+            .children(entries.into_iter().map(|(_, label, id)| {
+                button(label, format!("nav:{id}"), active == id)
+                    .style("width", "100%")
+                    .style("flex-grow", "1")
+                    .style("height", "44px")
+                    .style("padding", "4px")
+                    .style("font-size", "14px")
+            }));
     }
     let desktop = layout == Layout::Desktop;
     let mut nav = col(8)
@@ -546,12 +545,17 @@ fn matches_page(state: &AppState, layout: Layout) -> Node {
         .iter()
         .filter(|record| record.mode == "operations")
         .fold(0_u64, |sum, record| sum.saturating_add(record.loot_value));
-    let mut page = col(18)
-        .child(section_title(
+    let title = if layout == Layout::Phone {
+        heading("战绩总览").style("font-size", "18px")
+    } else {
+        section_title(
             "COMBAT ARCHIVE / 01",
             "战绩总览",
             "行动轨迹、撤离收获与战场表现",
-        ))
+        )
+    };
+    let mut page = col(if layout == Layout::Phone { 12 } else { 18 })
+        .child(title)
         .child(
             grid(if layout == Layout::Desktop { 4 } else { 2 }, 10)
                 .prop("aria-label", "战绩统计")
@@ -793,15 +797,25 @@ fn log_panel(s: &AppState, m: &MatchRecord) -> Node {
     }
 }
 fn device_panel(s: &AppState, layout: Layout) -> Node {
-    let mut panel = panel().prop("aria-label", "设备连接").child(
+    let compact = layout == Layout::Phone;
+    let shell = if compact {
+        panel().style("padding", "10px").style("gap", "8px")
+    } else {
+        panel()
+    };
+    let mut panel = shell.prop("aria-label", "设备连接").child(
         row(8)
             .child(text("手表连接").style("flex-grow", "1"))
-            .child(button("刷新设备", "sync:refresh", false)),
+            .child(button("刷新设备", "sync:refresh", false).style("font-size", "13px")),
     );
     if s.link.devices.is_empty() {
         return panel.child(muted("未检测到设备，请检查 AstroBox 的连接和设备权限。"));
     }
-    let mut devices = grid(columns(layout), 6);
+    let mut devices = if compact {
+        col(6)
+    } else {
+        grid(columns(layout), 6)
+    };
     for d in &s.link.devices {
         let status = if d.address.is_some() {
             "在线"

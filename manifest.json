@@ -1,7 +1,7 @@
 {
   "name": "三角洲行动同步器",
   "icon": "icon.png",
-  "version": "0.3.1",
+  "version": "1.0.0",
   "description": "同步双模式战绩、日志、仓库与设施，支持完整存档导入导出、离线快照及批量出售。",
   "author": "taskschd1145",
   "website": "https://github.com/taskschd1145/deltaforce-watch-astrobox-plugin",
