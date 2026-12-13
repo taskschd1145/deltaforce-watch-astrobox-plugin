@@ -1,6 +1,6 @@
 {
   "name": "三角洲行动同步器",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "apiLevel": 4,
   "wasiVersion": 3,
   "profile": "release",
@@ -8,12 +8,12 @@
     {
       "path": "manifest.json",
       "bytes": 632,
-      "sha256": "dd44ce12f3ff57561766e58ef7fd747a577e5b58328704cf298ec0a921fc9bb9"
+      "sha256": "4652773485bab1b74d90dd764732f4b7602d5106e7f60378b67912a79734517e"
     },
     {
       "path": "deltaforce-sync.wasm",
-      "bytes": 1332404,
-      "sha256": "c9614f9e8a21e810f956d1388410e7f1d194622c5eac3c497f48e66104f07283"
+      "bytes": 1332554,
+      "sha256": "905dfadd06ca91b0afe1c5571e55400e56996b5d6877bf796de6347e86face3b"
     },
     {
       "path": "icon.png",
@@ -37,8 +37,8 @@
     }
   ],
   "package": {
-    "path": "deltaforce-sync-0.3.0.abp",
-    "bytes": 352642,
-    "sha256": "72fcc6e4a555b7b646dd44d96d0b9950fb651d991a4497dd06793d78a8b352d3"
+    "path": "deltaforce-sync-0.3.1.abp",
+    "bytes": 352422,
+    "sha256": "b0e35a2f9a9f8780db65c1421f8261e576c119449914399c94fca23d1b94e81d"
   }
 }

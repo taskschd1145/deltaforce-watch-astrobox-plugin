@@ -285,9 +285,6 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
         .style("width", "100%")
         .style("max-width", "1280px")
         .prop("data-content-layout", "true");
-    if layout == Layout::Phone && scroll_height.is_some() {
-        workspace = workspace.style("padding-bottom", "64px");
-    }
     let mut page = col(18).style("flex-grow", "1");
     if state.link.review.is_none()
         && (state.page == Page::Matches || state.page != Page::Settings && state.link.transferring)
@@ -325,32 +322,25 @@ pub fn render(state: &AppState, width: u32, height: u32) -> Node {
         .style("min-height", "0")
         .prop("aria-label", "主工作区");
     if let Some(pixels) = scroll_height {
+        let body_pixels = if layout == Layout::Phone {
+            pixels.saturating_add(64)
+        } else {
+            pixels
+        };
         body = body
-            .style("height", format!("{pixels}px"))
-            .style("max-height", format!("{pixels}px"))
+            .style("height", format!("{body_pixels}px"))
+            .style("max-height", format!("{body_pixels}px"))
             .style("flex-grow", "0")
             .style("flex-shrink", "0");
     }
-    if layout != Layout::Phone {
-        body = body.child(navigation(state, layout));
-    }
-    root = root.child(body.child(main));
     if layout == Layout::Phone {
-        let mut nav = navigation(state, layout);
-        if scroll_height.is_some() {
-            // Pin the primary actions to the render viewport even when Host content overflows.
-            nav = nav
-                .style("position", "absolute")
-                .style("left", "0")
-                .style("right", "0")
-                .style("bottom", "0")
-                .style("height", "64px")
-                .style("max-height", "64px")
-                .style("z-index", "50");
-        }
-        root = root.child(nav);
+        body = body.style("flex-direction", "column")
+            .child(main)
+            .child(navigation(state, layout));
+    } else {
+        body = body.child(navigation(state, layout)).child(main);
     }
-    root
+    root.child(body)
 }
 
 fn header(layout: Layout) -> Node {
@@ -449,7 +439,11 @@ fn navigation(state: &AppState, layout: Layout) -> Node {
     ];
     if layout == Layout::Phone {
         return grid(3, 6)
-            .style("padding", "8px 12px")
+            .style("height", "64px")
+            .style("max-height", "64px")
+            .style("width", "100%")
+            .style("box-sizing", "border-box")
+            .style("padding", "4px 12px")
             .style("background", p::INSET)
             .style("flex-shrink", "0")
             .prop("aria-label", "底部主导航")
@@ -457,7 +451,11 @@ fn navigation(state: &AppState, layout: Layout) -> Node {
             .children(
                 entries
                     .into_iter()
-                    .map(|(_, label, id)| button(label, format!("nav:{id}"), active == id)),
+                    .map(|(_, label, id)| button(label, format!("nav:{id}"), active == id)
+                        .style("height", "44px")
+                        .style("min-height", "44px")
+                        .style("padding", "4px")
+                        .style("font-size", "12px")),
             );
     }
     let desktop = layout == Layout::Desktop;

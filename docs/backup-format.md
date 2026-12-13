@@ -7,7 +7,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | `format` | `deltaforce-sync-backup` |
-| `formatVersion`、`pluginVersion` | 设备备份为 `2` 和 `0.3.0`，仍支持 `0.2.0`，旧演示备份沿用 `1` 和 `0.1.0` |
+| `formatVersion`、`pluginVersion` | 设备备份为 `2`，版本随创建备份的插件发布版记录（包括 `0.3.0` 和 `0.3.1`），仍支持 `0.2.0`，旧演示备份沿用 `1` 和 `0.1.0` |
 | `exportedAt` | 带毫秒的 RFC3339 UTC 时间 |
 | `backup.id`、`backup.createdAt` | 备份编号及创建时间，后者为 Unix 毫秒 |
 | `backup.source` | 真实设备为 `vela`，旧版演示为 `mock` |

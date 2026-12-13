@@ -157,7 +157,7 @@ fn known_render_height_bounds_native_scroll_area_and_keeps_chrome_outside() {
 }
 
 #[test]
-fn phone_primary_navigation_is_pinned_above_overflow_and_unknown_height_stays_flowing() {
+fn phone_primary_navigation_uses_the_bottom_flex_row_and_unknown_height_stays_flowing() {
     for width in [0, 360, 390, 420, 639] {
         for page in [Page::Matches, Page::MatchDetail, Page::Services, Page::Settings] {
             let mut state = state();
@@ -165,12 +165,12 @@ fn phone_primary_navigation_is_pinned_above_overflow_and_unknown_height_stays_fl
             state.selected_match_id = Some(state.data.snapshot.matches[0].id.clone());
             let tree = ui::render(&state, width, 840);
             let nav = prop(&tree, "data-navigation", "bottom");
-            assert!(tree.children.iter().any(|node| node.props.get("data-navigation").map(String::as_str) == Some("bottom")), "navigation is anchored directly to the viewport root");
-            for (key, value) in [("position", "absolute"), ("left", "0"), ("right", "0"), ("bottom", "0"), ("height", "64px"), ("max-height", "64px"), ("z-index", "50")] {
+            assert!(prop(&tree, "aria-label", "主工作区").children.iter().any(|node| node.props.get("data-navigation").map(String::as_str) == Some("bottom")), "navigation follows scroll content in the viewport flex column");
+            for (key, value) in [("height", "64px"), ("max-height", "64px"), ("width", "100%")] {
                 assert_eq!(nav.styles.get(key).map(String::as_str), Some(value));
             }
             for id in ["nav:matches", "nav:services", "nav:settings"] { event(nav, id); }
-            assert_eq!(prop(&tree, "data-content-layout", "true").styles.get("padding-bottom").map(String::as_str), Some("64px"));
+            assert!(!prop(&tree, "data-content-layout", "true").styles.contains_key("padding-bottom"));
             let unknown = ui::render(&state, width, 0);
             let flow_nav = prop(&unknown, "data-navigation", "bottom");
             assert!(!flow_nav.styles.contains_key("position"));
