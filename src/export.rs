@@ -80,7 +80,7 @@ fn digest_without_integrity(envelope: &Envelope) -> Result<String, String> {
     Ok(digest.iter().map(|v| format!("{v:02x}")).collect())
 }
 
-/// Exports the complete simulated snapshot; the filename is chosen by the runtime.
+/// Exports the selected snapshot; the filename is chosen by the runtime.
 pub fn export_backup(record: &BackupRecord, exported_at: i64) -> Result<Vec<u8>, String> {
     store::validate_backup(record)?;
     if !(0..=253_402_300_799_999).contains(&exported_at) {
@@ -96,8 +96,13 @@ pub fn export_backup(record: &BackupRecord, exported_at: i64) -> Result<Vec<u8>,
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let mut envelope = Envelope {
         format: "deltaforce-sync-backup".into(),
-        format_version: 1,
-        plugin_version: PLUGIN_VERSION.into(),
+        format_version: record.snapshot.schema_version,
+        plugin_version: if record.source == "mock" {
+            "0.1.0"
+        } else {
+            PLUGIN_VERSION
+        }
+        .into(),
         exported_at,
         backup: ExportedBackup {
             id: record.id.clone(),
@@ -126,8 +131,11 @@ pub fn export_backup(record: &BackupRecord, exported_at: i64) -> Result<Vec<u8>,
 pub fn verify_export(bytes: &[u8]) -> Result<BackupRecord, String> {
     let envelope: Envelope = store::decode_strict(bytes)?;
     if envelope.format != "deltaforce-sync-backup"
-        || envelope.format_version != 1
-        || envelope.plugin_version != PLUGIN_VERSION
+        || envelope.format_version != envelope.backup.snapshot.schema_version
+        || !matches!(
+            (envelope.format_version, envelope.plugin_version.as_str()),
+            (1, "0.1.0") | (2, "0.2.0" | PLUGIN_VERSION)
+        )
     {
         return Err("导出格式、格式版本或插件版本不受支持".into());
     }

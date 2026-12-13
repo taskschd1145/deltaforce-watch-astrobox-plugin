@@ -1,11 +1,11 @@
 [package]
 name = "deltaforce-watch-astrobox-plugin"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 authors = ["taskschd1145"]
 repository = "https://github.com/taskschd1145/deltaforce-watch-astrobox-plugin"
-description = "三角洲行动同步器 · AstroBox V4 界面演示与离线快照"
+description = "三角洲行动同步器 · AstroBox V4 设备同步与离线快照"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

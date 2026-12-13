@@ -1,7 +1,7 @@
 //! Structural acceptance of the host-native tree, independent of a browser/desktop.
 use std::collections::BTreeSet;
 use deltaforce_watch_astrobox_plugin::{
-    contracts::{AppState, Confirmation, DamagePart, Page},
+    contracts::{AppState, Confirmation, Device, Page},
     demo, state::{format_time, money, outcome_label}, ui,
     view::Node,
 };
@@ -71,8 +71,8 @@ fn renders_every_breakpoint_and_four_pages_with_native_styles() {
             assert_eq!(tree.props.get("data-layout").map(String::as_str), Some(expected_layout));
             let labels = all_text(&tree);
             assert!(labels.contains("三角洲行动同步器"));
-            assert!(labels.contains("UI DEMO · 演示数据"));
-            assert!(labels.contains("未连接手表，数据未更新"));
+            assert!(labels.contains("Vela · 游戏同步"));
+            assert!(labels.contains("游戏未连接，数据未更新"));
             assert!(labels.contains(&format_time(Some(state.data.snapshot.captured_at), state.timezone_offset_minutes)));
             assert!(labels.contains(&format!("来源 · {}", state.data.snapshot.source)));
             let ids = events(&tree);
@@ -116,15 +116,15 @@ fn compact_chrome_preserves_status_metadata_and_reserves_feedback_for_real_notic
         let summary = prop(&tree, "data-connection-summary", "true");
         assert_eq!(summary.children.len(), 2, "status plus a combined timestamp/source line");
         assert_eq!(summary.styles.get("flex-direction").map(String::as_str), Some(if width < 640 {"column"} else {"row"}));
-        assert!(all_text(&summary.children[0]).contains("未连接手表，数据未更新"));
+        assert!(all_text(&summary.children[0]).contains("游戏未连接，数据未更新"));
         let metadata = all_text(&summary.children[1]);
         assert!(metadata.contains(&format_time(Some(state.data.snapshot.captured_at), state.timezone_offset_minutes)));
         assert!(metadata.contains(&format!("来源 · {}", state.data.snapshot.source)));
-        assert!(all_text(&tree).contains("UI DEMO · 演示数据"));
+        assert!(all_text(&tree).contains("Vela · 游戏同步"));
         assert!(!walk(&tree).iter().any(|node| node.props.get("aria-label").map(String::as_str) == Some("操作反馈")));
     }
     assert_eq!(state.notice, original_notice, "compact launch chrome is presentation-only");
-    state.notice = "已创建当前模拟快照备份：fixture-backup。".into();
+    state.notice = "已创建当前快照备份：fixture-backup。".into();
     let tree = ui::render(&state, 1440, 840);
     assert!(all_text(prop(&tree, "aria-label", "操作反馈")).contains(&state.notice));
 }
@@ -221,38 +221,37 @@ fn mode_filters_and_stats_follow_current_snapshot() {
 }
 
 #[test]
-fn all_five_body_parts_include_abdomen_and_separate_damage_from_injury() {
+fn match_detail_shows_total_damage_and_final_health_without_body_parts() {
     let mut state = state();
     state.page = Page::MatchDetail;
     let record = &mut state.data.snapshot.matches[0];
-    record.damage = [("head", 313, 7), ("chest", 471, 18), ("abdomen", 529, 29), ("arm", 587, 31), ("leg", 643, 43)].into_iter().map(|(part, damage, injury)| DamagePart {part: part.into(), damage_taken: Some(damage), injury_at_end: Some(injury)}).collect();
     state.selected_match_id = Some(record.id.clone());
+    record.damage_taken = Some(313);
+    record.end_health = Some(72);
     for width in WIDTHS {
-        let tree = ui::render(&state, width, 800);
-        let details = prop(&tree, "aria-label", "五部位伤害详情");
-        for (part, damage, injury) in [("head", "313", "7"), ("chest", "471", "18"), ("abdomen", "529", "29"), ("arm", "587", "31"), ("leg", "643", "43")] {
-            prop(details, "data-body-part", part);
-            let detail = prop(details, "data-damage-part", part);
-            assert_eq!(prop(detail, "data-measure", "damage-taken").text.as_deref(), Some(damage));
-            assert_eq!(prop(detail, "data-measure", "injury-at-end").text.as_deref(), Some(injury));
-        }
-        assert!(all_text(details).contains("腹部"));
-        assert!(all_text(details).contains("累计承伤"));
-        assert!(all_text(details).contains("结束伤势"));
+        let tree = ui::render(&state, width, 844);
+        let labels = all_text(&tree);
+        for value in ["累计承伤", "313", "结束生命", "72"] {assert!(labels.contains(value));}
+        assert!(!walk(&tree).iter().any(|n| n.props.contains_key("data-damage-part")));
     }
 }
 
 #[test]
-fn plural_body_aliases_and_missing_damage_remain_readable() {
+fn missing_stats_are_not_zero_and_logs_are_loaded_on_demand() {
     let mut state = state();
     state.page = Page::MatchDetail;
     let record = &mut state.data.snapshot.matches[0];
     state.selected_match_id = Some(record.id.clone());
-    record.damage = vec![DamagePart {part: "arms".into(), damage_taken: Some(88), injury_at_end: None}, DamagePart {part: "legs".into(), damage_taken: None, injury_at_end: Some(21)}];
-    let tree = ui::render(&state, 360, 800);
-    assert_eq!(prop(prop(&tree, "data-damage-part", "arm"), "data-measure", "damage-taken").text.as_deref(), Some("88"));
-    assert_eq!(prop(prop(&tree, "data-damage-part", "leg"), "data-measure", "injury-at-end").text.as_deref(), Some("21"));
-    assert_eq!(prop(prop(&tree, "data-damage-part", "abdomen"), "data-measure", "damage-taken").text.as_deref(), Some("—"));
+    record.log_count = Some(25);
+    record.logs.insert(1, vec!["已缓存的最后一行".into()]);
+    let tree = ui::render(&state, 390, 844);
+    assert!(all_text(&tree).matches("未记录").count() >= 2);
+    event(&tree, "log:0");
+    assert!(!all_text(&tree).contains("已缓存的最后一行"));
+    state.link.log_page = Some(1);
+    let tree = ui::render(&state, 390, 844);
+    assert!(all_text(&tree).contains("已缓存的最后一行"));
+    event(&tree, "log:0");
 }
 
 #[test]
@@ -291,14 +290,14 @@ fn battlefield_detail_has_score_kills_deaths_captures_revives_xp() {
 #[test]
 fn all_services_tabs_render_at_every_breakpoint_with_player_data() {
     for width in WIDTHS {
-        for tab in ["inventory", "facilities", "missions"] {
+        for tab in ["inventory", "facilities"] {
             let mut state = state();
             state.page = Page::Services;
             state.services_tab = tab.into();
             let tree = ui::render(&state, width, 900);
             assert_native_tree(&tree, width);
             prop(&tree, "data-services-tab", tab);
-            for id in ["services:inventory", "services:facilities", "services:missions"] {event(&tree, id);}
+            for id in ["services:inventory", "services:facilities"] {event(&tree, id);}
             let labels = all_text(&tree);
             assert!(labels.contains(&state.data.snapshot.player.name));
             assert!(labels.contains(&money(state.data.snapshot.player.funds)));
@@ -310,7 +309,6 @@ fn all_services_tabs_render_at_every_breakpoint_with_player_data() {
                     assert!(labels.contains("仓库"));
                     assert!(labels.contains("训练"));
                 }
-                "missions" => { assert!(labels.contains("规划演示")); for id in ["mission:all", "mission:pending", "mission:completed"] {event(&tree, id);} }
                 _ => {event(&tree, "query:inventory");}
             }
         }
@@ -356,48 +354,53 @@ fn inventory_filters_match_each_contract_quality_and_category() {
 }
 
 #[test]
-fn mission_pending_completed_filters_follow_progress_and_target() {
-    let mut state = state();
-    state.page = Page::Services;
-    state.services_tab = "missions".into();
-    for filter in ["all", "pending", "completed"] {
-        state.mission_filter = filter.into();
-        let tree = ui::render(&state, 390, 900);
-        let actual: BTreeSet<_> = walk(&tree).into_iter().filter_map(|node| node.props.get("data-mission-id").cloned()).collect();
-        let expected: BTreeSet<_> = state.data.snapshot.missions.iter().filter(|mission| match filter {"pending" => mission.progress < mission.target, "completed" => mission.progress >= mission.target, _ => true}).map(|mission| mission.id.clone()).collect();
-        assert_eq!(actual, expected);
-        assert!(all_text(&tree).contains("规划演示"));
+fn first_run_is_empty_with_only_legacy_export_and_no_mock_switch() {
+    let mut state = AppState::new(deltaforce_watch_astrobox_plugin::sync::empty());
+    state.link.legacy.push("old".into());
+    for page in [Page::Matches, Page::Services, Page::Settings] {
+        state.page = page;
+        let tree = ui::render(&state, 390, 844);
+        assert!(!events(&tree).contains("services:missions"));
+        assert!(!events(&tree).contains("device:toggle"));
+        if page == Page::Settings {event(&tree, "legacy:old");}
+        else {assert!(all_text(&tree).contains("暂无设备快照"));}
     }
 }
 
 #[test]
-fn settings_lists_every_backup_and_all_four_actions_at_all_sizes() {
+fn settings_lists_every_backup_and_only_readonly_actions_at_all_sizes() {
     let mut state = state();
     state.page = Page::Settings;
     state.retention_input = "7".into();
     for width in WIDTHS {
         let tree = ui::render(&state, width, 900);
-        for id in ["device:toggle", "backup:create", "settings:auto-backup", "settings:retention-input", "settings:retention-apply"] {event(&tree, id);}
+        for id in ["sync:refresh", "backup:create", "settings:auto-backup", "settings:retention-input", "settings:retention-apply"] {event(&tree, id);}
         assert_eq!(event(&tree, "settings:retention-input").props.get("value").map(String::as_str), Some("7"));
         for backup in &state.data.backups {
             let card = prop(&tree, "data-backup-id", &backup.id);
             assert!(all_text(card).contains(&backup.device_name));
             assert!(all_text(card).contains(&format_time(Some(backup.created_at), state.timezone_offset_minutes)));
-            for action in ["view", "restore", "export", "delete"] {event(card, &format!("backup:{action}:{}", backup.id));}
+            for action in ["view", "export", "delete"] {event(card, &format!("backup:{action}:{}", backup.id));}
         }
     }
 }
 
 #[test]
-fn simulated_connection_and_auto_backup_switch_values_are_bound() {
+fn real_connection_and_auto_backup_switch_values_are_bound() {
     let mut state = state();
     state.page = Page::Settings;
+    state.link.devices.push(Device {key: "d".into(), name: "Band".into(), address: Some("addr".into())});
+    state.link.selected = "d".into();
     for selected in [false, true] {
         state.connected = selected;
         state.data.settings.auto_backup_on_launch = selected;
         let tree = ui::render(&state, 390, 844);
-        assert!(all_text(&tree).contains(if selected {"演示连接 ·"} else {"未连接手表，数据未更新"}));
-        for id in ["device:toggle", "settings:auto-backup"] {
+        assert!(all_text(&tree).contains(if selected {"游戏已连接"} else {"游戏未连接，数据未更新"}));
+        event(&tree, "sync:connect");
+        assert_eq!(events(&tree).contains("sync:disconnect"), selected);
+        assert!(!events(&tree).contains("device:toggle"));
+        {
+            let id = "settings:auto-backup";
             let toggle = event(&tree, id);
             assert_eq!(toggle.tag, "button", "toggles must use the host's uniform Click path");
             assert_eq!(toggle.props.get("role").map(String::as_str), Some("switch"));
@@ -415,7 +418,7 @@ fn confirmation_modals_cover_root_and_expose_only_safe_confirmation_actions() {
     state.page = Page::Settings;
     let id = state.data.backups[0].id.clone();
     state.viewed_backup_id = Some(id.clone());
-    for confirmation in [Confirmation::Restore(id.clone()), Confirmation::DeleteBackup(id.clone()), Confirmation::SetRetention(2)] {
+    for confirmation in [Confirmation::DeleteBackup(id.clone()), Confirmation::SetRetention(2)] {
         state.confirmation = Some(confirmation.clone());
         for width in WIDTHS {
             let tree = ui::render(&state, width, 850);

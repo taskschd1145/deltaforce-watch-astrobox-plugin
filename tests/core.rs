@@ -1,4 +1,4 @@
-use deltaforce_watch_astrobox_plugin::{contracts::*, demo, export, state, store};
+use deltaforce_watch_astrobox_plugin::{contracts::*, demo, export, state, store, sync};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
@@ -51,7 +51,7 @@ fn complete_fixtures_are_explicit_mock_and_valid() {
     assert!(!data.settings.auto_backup_on_launch);
     let s = AppState::new(data);
     assert!(!s.connected);
-    assert!(s.notice.contains("所有界面数据均为模拟"));
+    assert!(s.notice.is_empty());
 }
 
 #[test]
@@ -145,8 +145,7 @@ fn navigation_filters_search_and_item_detail_follow_the_public_ids() {
     send(&mut s, "item:close"); assert!(s.selected_item().is_none());
     state::dispatch(&mut s, "query:inventory", "金条", NOW);
     send(&mut s, "quality:all"); send(&mut s, "category:all"); assert_eq!(s.filtered_inventory().len(), 1);
-    send(&mut s, "services:missions"); send(&mut s, "mission:completed"); assert_eq!(s.filtered_missions().len(), 2);
-    send(&mut s, "mission:pending"); assert_eq!(s.filtered_missions().len(), 4);
+    assert!(!send(&mut s, "services:missions").persist); assert_eq!(s.services_tab,"inventory");
     send(&mut s, "services:facilities"); assert_eq!(s.services_tab, "facilities");
     send(&mut s, "nav:settings"); assert_eq!(s.page, Page::Settings);
 }
@@ -166,10 +165,11 @@ fn malformed_events_are_safe_and_leave_model_and_selection_intact() {
 }
 
 #[test]
-fn manual_backup_requires_connection_and_keeps_newest_unique_revisions() {
-    let mut s = app();
-    assert!(!send(&mut s, "backup:create").persist); assert_eq!(s.data.backups.len(), 3);
-    assert!(send(&mut s, "device:toggle").persist); assert!(s.connected);
+fn manual_backup_requires_a_snapshot_and_works_offline() {
+    let mut empty=AppState::new(sync::empty());
+    assert!(!send(&mut empty,"backup:create").persist);
+    let mut s=app();
+    assert!(!send(&mut s, "device:toggle").persist); assert!(!s.connected);
     for _ in 0..7 { assert!(send(&mut s, "backup:create").persist); }
     assert_eq!(s.data.backups.len(), 5);
     assert!(s.data.backups.iter().all(|b| b.id.starts_with("backup-") && b.created_at == NOW));
@@ -179,7 +179,7 @@ fn manual_backup_requires_connection_and_keeps_newest_unique_revisions() {
 }
 
 #[test]
-fn backup_view_is_ephemeral_and_restore_requires_confirmation() {
+fn backup_view_is_ephemeral_and_restore_is_unavailable() {
     let mut s = app();
     let original = s.data.clone();
     let selected = s.data.backups[2].clone();
@@ -188,16 +188,11 @@ fn backup_view_is_ephemeral_and_restore_requires_confirmation() {
     assert_eq!(s.page, Page::Matches); assert_eq!(s.data, original);
     assert_eq!(s.display_snapshot(), &selected.snapshot);
     send(&mut s, "preview:exit"); assert_eq!(s.display_snapshot(), &original.snapshot);
-    send(&mut s, &format!("backup:restore:{id}"));
-    assert_eq!(s.confirmation, Some(Confirmation::Restore(id.clone()))); assert_eq!(s.data, original);
-    send(&mut s, "confirm:cancel"); assert_eq!(s.data, original);
+    assert!(!send(&mut s, &format!("backup:restore:{id}")).persist);
+    assert!(s.confirmation.is_none()); assert_eq!(s.data, original);
     send(&mut s, &format!("backup:view:{id}"));
-    send(&mut s, &format!("backup:restore:{id}"));
-    assert!(send(&mut s, "confirm:accept").persist);
-    assert_eq!(s.data.snapshot, selected.snapshot);
-    assert_eq!(s.data.backups, original.backups);
-    assert_eq!(s.data.settings, original.settings);
-    assert!(s.viewed_backup_id.is_none());
+    assert!(!send(&mut s,"backup:create").persist);
+    assert_eq!(s.data, original);
 }
 
 #[test]
@@ -229,19 +224,28 @@ fn retention_field_rejects_non_integral_and_out_of_range_values() {
 }
 
 #[test]
-fn automatic_backup_is_once_per_launch_and_waits_for_explicit_connection() {
-    let mut data = demo::initial_data(); data.settings.auto_backup_on_launch = true;
+fn automatic_backup_is_once_per_launch_and_requires_a_complete_sync() {
+    let mut data = sync::empty();
+    data.settings.auto_backup_on_launch = true;
     let mut s = AppState::new(data);
-    assert!(!s.connected); assert!(s.auto_backup_pending); assert!(!s.auto_backup_done); assert_eq!(s.data.backups.len(), 3);
-    assert!(send(&mut s, "device:toggle").persist);
-    assert!(s.auto_backup_done); assert!(!s.auto_backup_pending); assert_eq!(s.data.backups.len(), 4);
-    assert!(!send(&mut s, "device:toggle").persist);
-    assert!(send(&mut s, "device:toggle").persist); assert_eq!(s.data.backups.len(), 4);
+    assert!(!s.connected && s.auto_backup_pending && !s.auto_backup_done);
+    let mut snapshot = s.data.snapshot.clone();
+    snapshot.device = Some("Band".into());
+    snapshot.captured_at = NOW;
+    assert!(state::synced(&s, snapshot.clone(), NOW).is_err());
+    assert!(s.data.backups.is_empty());
+    snapshot.player.experience = Some(0);
+    snapshot.facilities = demo::initial_data().snapshot.facilities;
+    s = state::synced(&s, snapshot.clone(), NOW).unwrap();
+    assert!(s.auto_backup_done && !s.auto_backup_pending && s.connected);
+    assert_eq!(s.data.backups.len(), 1);
     send(&mut s, "settings:auto-backup"); send(&mut s, "settings:auto-backup");
-    assert!(s.data.settings.auto_backup_on_launch); assert!(!s.auto_backup_pending);
-    send(&mut s, "device:toggle"); send(&mut s, "device:toggle"); assert_eq!(s.data.backups.len(), 4);
+    assert!(!s.auto_backup_pending);
+    s = state::synced(&s, snapshot.clone(), NOW).unwrap();
+    assert_eq!(s.data.backups.len(), 1);
     let relaunched = AppState::new(s.data);
-    assert!(!relaunched.connected); assert!(relaunched.auto_backup_pending); assert!(!relaunched.auto_backup_done);
+    assert!(!relaunched.connected && relaunched.auto_backup_pending && !relaunched.auto_backup_done);
+    assert_eq!(state::synced(&relaunched, snapshot, NOW).unwrap().data.backups.len(), 2);
 }
 
 #[test]
@@ -261,12 +265,12 @@ fn export_effect_is_single_flight_and_never_persists_busy() {
 
 #[test]
 fn clocks_and_missing_targets_fail_transactionally() {
-    let mut s = app(); send(&mut s, "device:toggle");
+    let mut s = app(); s.connected = true;
     let before = s.data.clone();
     assert!(!state::dispatch(&mut s, "backup:create", "", -1).persist);
     assert!(!state::dispatch(&mut s, "backup:create", "", i64::MAX).persist);
     assert_eq!(s.data, before);
-    s.confirmation = Some(Confirmation::Restore("missing".into()));
+    s.confirmation = Some(Confirmation::DeleteBackup("missing".into()));
     assert!(!send(&mut s, "confirm:accept").persist);
     assert_eq!(s.data, before); assert!(s.confirmation.is_some());
 }
@@ -350,7 +354,7 @@ fn duplicate_json_keys_and_missing_optional_fields_are_rejected() {
 fn new_store_and_three_revisions_roundtrip_and_retain_previous_valid_bytes() {
     let root = TempRoot::new();
     let mut data = demo::initial_data();
-    assert_eq!(store::load(&root.0).unwrap(), data); assert!(!root.0.join("data").exists());
+    assert_eq!(store::load(&root.0).unwrap(), sync::empty()); assert!(!root.0.join("data").exists());
     store::save(&root.0, &data).unwrap(); assert_eq!(store::load(&root.0).unwrap(), data);
     let original = fs::read(root.file(store::STATE_FILE)).unwrap();
     data.snapshot.player.funds += 100; store::save(&root.0, &data).unwrap();

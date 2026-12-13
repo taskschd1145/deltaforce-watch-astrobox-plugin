@@ -1,13 +1,18 @@
 //! Shared product/data contract. All timestamps are Unix milliseconds; all money is integral.
 use serde::{Deserialize, Serialize};
 
-pub const PLUGIN_VERSION: &str = "0.1.0";
+pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const LIVE_VERSION: u32 = 2;
 pub const STORE_VERSION: u32 = 1;
 pub const DEMO_CAPTURED_AT: i64 = 1_794_717_600_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Player {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experience: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lifetime_kd: std::collections::BTreeMap<String, Kd>,
     pub name: String,
     pub level: u32,
     pub funds: u64,
@@ -18,7 +23,16 @@ pub struct Player {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct Kd {
+    pub kills: u64,
+    pub deaths: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Item {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_id: Option<String>,
     pub id: String,
     pub name: String,
     pub quality: String,
@@ -43,6 +57,16 @@ pub struct DamagePart {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_taken: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_health: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub logs: std::collections::BTreeMap<u32, Vec<String>>,
     pub id: String,
     /// operations or battlefield.
     pub mode: String,
@@ -91,6 +115,8 @@ pub struct Mission {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
     pub schema_version: u32,
     pub source: String,
     pub captured_at: i64,
@@ -138,13 +164,13 @@ pub enum Page {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Confirmation {
-    Restore(String),
     DeleteBackup(String),
     SetRetention(u32),
 }
 
 #[derive(Clone, Debug)]
 pub struct AppState {
+    pub link: LinkUi,
     pub data: PersistedData,
     pub page: Page,
     pub history_filter: String,
@@ -155,7 +181,6 @@ pub struct AppState {
     pub inventory_query: String,
     pub inventory_quality: String,
     pub inventory_category: String,
-    pub mission_filter: String,
     pub selected_item_id: Option<String>,
     pub connected: bool,
     pub auto_backup_pending: bool,
@@ -171,4 +196,26 @@ pub struct AppState {
 pub struct Effect {
     pub persist: bool,
     pub export_backup: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkUi {
+    pub devices: Vec<Device>,
+    pub selected: String,
+    pub transferring: bool,
+    pub extended: bool,
+    pub can_undo: bool,
+    pub sale: std::collections::BTreeMap<String, u32>,
+    pub review: Option<crate::transfer::Review>,
+    pub review_page: usize,
+    pub legacy: Vec<String>,
+    pub log_page: Option<u32>,
+    pub list_page: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Device {
+    pub key: String,
+    pub name: String,
+    pub address: Option<String>,
 }

@@ -1,4 +1,4 @@
-//! Local demo persistence. All writes are confined to the selected root/data directory.
+//! Per-device persistence and read-only import of v1 exports. All writes are confined to the selected root/data directory.
 use crate::contracts::*;
 use serde::{
     Deserialize, Serialize,
@@ -36,11 +36,11 @@ fn text(value: &str, max: usize, field: &str) -> Result<(), String> {
 fn identifier(value: &str) -> Result<(), String> {
     require(
         !value.is_empty()
-            && value.len() <= 96
+            && value.len() <= 162
             && value
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
-        "id 必须为 1..96 个字母、数字、连字符、下划线或点",
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.:~".contains(&b)),
+        "id 必须为 1..162 个合法字符",
     )
 }
 fn timestamp(value: i64, field: &str) -> Result<(), String> {
@@ -63,7 +63,7 @@ pub fn validate_item(item: &Item) -> Result<(), String> {
     identifier(&item.id)?;
     text(&item.name, 120, "物资名称")?;
     require(
-        ["白", "绿", "蓝", "紫", "金", "红"].contains(&item.quality.as_str()),
+        ["白", "绿", "蓝", "紫", "金", "红", "未标品质"].contains(&item.quality.as_str()),
         "物资品质无效",
     )?;
     require(
@@ -84,18 +84,43 @@ pub fn validate_item(item: &Item) -> Result<(), String> {
         _ => return Err("物资耐久必须成对出现，且满足 0 ≤ 当前耐久 ≤ 最大耐久".into()),
     }
     require(
-        ["warehouse", "safe", "backpack"].contains(&item.compartment.as_str()),
+        [
+            "warehouse",
+            "safe",
+            "backpack",
+            "secure",
+            "safe_box",
+            "worn",
+            "pocket",
+            "chest_rig",
+            "key_bag",
+            "shared",
+        ]
+        .contains(&item.compartment.as_str()),
         "物资存放位置无效",
     )
 }
 
-/// Validates the complete mock snapshot without conflating score/XP or damage/injury.
+/// Validate both legacy exports and live Vela snapshots.
 pub fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
     require(
-        snapshot.schema_version == STORE_VERSION,
+        matches!(
+            (snapshot.schema_version, snapshot.source.as_str()),
+            (STORE_VERSION, "mock") | (LIVE_VERSION, "vela")
+        ),
         "快照 schemaVersion 不受支持",
     )?;
-    require(snapshot.source == "mock", "UI Demo 快照 source 必须为 mock")?;
+    let live = snapshot.source == "vela";
+    if live {
+        require(snapshot.missions.is_empty(), "不支持部门任务")?;
+        if snapshot.captured_at > 0 {
+            text(snapshot.device.as_deref().unwrap_or(""), 160, "设备名")?;
+            require(
+                snapshot.facilities.len() == 2 && snapshot.player.experience.is_some(),
+                "设备档案缺少设施或等级数据",
+            )?;
+        }
+    }
     timestamp(snapshot.captured_at, "capturedAt")?;
     text(&snapshot.source_game_version, 64, "sourceGameVersion")?;
     let player = &snapshot.player;
@@ -108,7 +133,7 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
     )?;
     require(player.completed_runs <= 1_000_000_000, "累计局数超出边界")?;
     require(
-        snapshot.matches.len() <= 1_000
+        snapshot.matches.len() <= (if live { 100_000 } else { 1_000 })
             && snapshot.inventory.len() <= 4_096
             && snapshot.facilities.len() <= 2
             && snapshot.missions.len() <= 256,
@@ -140,7 +165,29 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
     )?;
     unique(snapshot.matches.iter().map(|v| v.id.as_str()), "对局")?;
     for record in &snapshot.matches {
-        require(record.source == "mock", "UI Demo 对局 source 必须为 mock")?;
+        require(record.source == snapshot.source, "对局来源不一致")?;
+        if live {
+            require(
+                record.id.starts_with(if record.mode == "battlefield" {
+                    "b."
+                } else {
+                    "o."
+                }),
+                "模式与对局编号不符",
+            )?;
+            timestamp(record.settled_at.ok_or("缺少结算时间")?, "settledAt")?;
+            let n = record.log_count.ok_or("缺少日志数量")?;
+            for (&page, lines) in &record.logs {
+                require(
+                    page < n.div_ceil(24) && lines.len() == (n - page * 24).min(24) as usize,
+                    "日志页错误",
+                )?;
+            }
+            require(
+                record.damage_taken.is_some() == record.end_health.is_some(),
+                "承伤数据不完整",
+            )?;
+        }
         let allowed = match record.mode.as_str() {
             "operations" => {
                 ["extracted", "killed", "timeout", "aborted"].contains(&record.outcome.as_str())
@@ -154,7 +201,10 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
         text(&record.difficulty, 40, "难度")?;
         if let Some(started) = record.started_at {
             timestamp(started, "startedAt")?;
-            require(started <= snapshot.captured_at, "对局开始时间晚于快照时间")?;
+            require(
+                live || started <= snapshot.captured_at,
+                "对局开始时间晚于快照时间",
+            )?;
         }
         require(
             record.duration_seconds <= 86_400
@@ -178,7 +228,10 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
             if record.mode == "operations"
                 && ["killed", "timeout", "aborted"].contains(&record.outcome.as_str())
             {
-                require(item.compartment == "safe", "失败对局仅保留安全箱物资")?;
+                require(
+                    matches!(item.compartment.as_str(), "safe" | "secure" | "safe_box"),
+                    "失败对局仅保留安全箱物资",
+                )?;
             }
             value = value
                 .checked_add(
@@ -189,7 +242,7 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
                 .ok_or_else(|| "战利品总价溢出".to_string())?;
         }
         require(
-            value == record.loot_value,
+            live || value == record.loot_value,
             "lootValue 必须等于 unitValue × quantity 的整数总和",
         )?;
         if record.mode == "battlefield" {
@@ -198,7 +251,14 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
                 "全面战场战绩使用 score，战利品列表应为空",
             )?;
         }
-        require(record.damage.len() == 5, "伤害分布必须包含五个部位")?;
+        require(
+            if live {
+                record.damage.is_empty()
+            } else {
+                record.damage.len() == 5
+            },
+            "伤害分布必须包含五个部位",
+        )?;
         let mut parts = HashSet::new();
         for damage in &record.damage {
             require(
@@ -220,7 +280,7 @@ pub fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
                 (facility.id.as_str(), facility.name.as_str()),
                 ("warehouse", "仓库") | ("training-center", "训练中心")
             ),
-            "演示设施限于仓库与训练中心",
+            "设施限于仓库与训练中心",
         )?;
         require(
             facility.max_level > 0
@@ -253,7 +313,7 @@ pub fn validate_backup(record: &BackupRecord) -> Result<(), String> {
     identifier(&record.id)?;
     timestamp(record.created_at, "createdAt")?;
     require(
-        record.source == "mock" && record.source == record.snapshot.source,
+        record.source == record.snapshot.source,
         "备份来源与快照不匹配",
     )?;
     text(&record.device_name, 160, "deviceName")?;
@@ -266,7 +326,7 @@ pub fn validate_backup(record: &BackupRecord) -> Result<(), String> {
 
 pub fn validate_data(data: &PersistedData) -> Result<(), String> {
     require(
-        data.schema_version == STORE_VERSION,
+        data.schema_version == data.snapshot.schema_version,
         "存储 schemaVersion 不受支持",
     )?;
     require(
@@ -280,6 +340,7 @@ pub fn validate_data(data: &PersistedData) -> Result<(), String> {
     validate_snapshot(&data.snapshot)?;
     unique(data.backups.iter().map(|v| v.id.as_str()), "备份")?;
     for record in &data.backups {
+        require(record.source == data.snapshot.source, "备份来源不一致")?;
         validate_backup(record)?;
     }
     Ok(())
@@ -359,8 +420,7 @@ pub fn decode_strict<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T,
     parser
         .end()
         .map_err(|e| format!("JSON 尾部内容错误：{e}"))?;
-    let decoded: T =
-        serde_json::from_value(value.clone()).map_err(|e| format!("数据 schema 错误：{e}"))?;
+    let decoded: T = serde_json::from_slice(bytes).map_err(|e| format!("数据 schema 错误：{e}"))?;
     let shape = serde_json::to_value(&decoded).map_err(|e| format!("数据序列化错误：{e}"))?;
     fn same_shape(input: &Value, typed: &Value) -> bool {
         match (input, typed) {
@@ -439,10 +499,10 @@ fn read_valid(path: &Path) -> Result<(PersistedData, Vec<u8>), String> {
     Ok((data, bytes))
 }
 
-/// Returns fixtures only for a genuinely new store. Corruption is surfaced to the UI.
+/// A missing device store starts empty. Never substitute demo data for a damaged file.
 pub fn load(root: &Path) -> Result<PersistedData, String> {
     if !check_data_dir(root)? {
-        return Ok(crate::demo::initial_data());
+        return Ok(crate::sync::empty());
     }
     let directory = root.join("data");
     let current = directory.join(STATE_FILE);
@@ -458,7 +518,7 @@ pub fn load(root: &Path) -> Result<PersistedData, String> {
                 "当前存储缺失，已保留上次版本或中断现场，请检查 data 目录",
             )?;
         }
-        return Ok(crate::demo::initial_data());
+        return Ok(crate::sync::empty());
     }
     let data = read_valid(&current)
         .map(|v| v.0)
@@ -507,7 +567,7 @@ fn sync_directory(path: &Path) -> Result<(), String> {
 /// The previous valid revision is retained; damaged files always produce an error.
 pub fn save(root: &Path, data: &PersistedData) -> Result<(), String> {
     validate_data(data)?;
-    let bytes = serde_json::to_vec_pretty(data).map_err(|e| format!("序列化存储失败：{e}"))?;
+    let bytes = serde_json::to_vec(data).map_err(|e| format!("序列化存储失败：{e}"))?;
     require(
         bytes.len() <= MAX_DOCUMENT_BYTES,
         "存储数据超过 16 MiB 限制",
