@@ -1,10 +1,10 @@
-# 0.3.1 交付记录
+# 1.0.0 交付记录
 
-当前配套游戏为 `2.0.0-pre.4`（37），最低兼容游戏版本为 `2.0.0-pre.1`（34）。[0.3.1 安装包](../../dist/deltaforce-sync-0.3.1.abp) 和 [SHA-256](../../dist/deltaforce-sync-0.3.1.abp.sha256) 对应当前 [Release 构建清单](build.json)。目标为 `wasm32-wasip2`，宿主为 AstroBox API Level 4 / WASI 3。手机版主导航使用工作区底部 flex 布局。
+当前配套游戏为 `2.0.0`（50），最低兼容游戏版本为 `2.0.0-pre.1`（34）。[1.0.0 安装包](../../dist/deltaforce-sync-1.0.0.abp) 和 [SHA-256](../../dist/deltaforce-sync-1.0.0.abp.sha256) 对应当前 [Release 构建清单](build.json)。目标为 `wasm32-wasip2`，宿主为 AstroBox API Level 4 / WASI 3。
 
-上一版 [0.3.0 安装包](../../dist/deltaforce-sync-0.3.0.abp) 及校验文件保留，历史构建清单归档在 [build-0.3.0.json](build-0.3.0.json)。
+保留 [0.3.1 安装包](../../dist/deltaforce-sync-0.3.1.abp)、[0.3.1 构建清单](build-0.3.1.json) 及 [0.3.0 构建清单](build-0.3.0.json)。
 
-本次仅完成发布构建，未运行测试套件或真机联调。完整存档、快照物资恢复、回退和批量出售均为新增功能。导入前建议保留原存档文件。
+本次完成发布构建和包体校验，未运行测试套件或真机联调。窄屏使用宿主滚动区和单独的导航行。若宿主将滚动区视作普通容器，导航会跟在正文末尾。
 
 ## 历史记录
 

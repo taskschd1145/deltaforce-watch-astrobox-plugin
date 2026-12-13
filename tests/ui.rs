@@ -70,8 +70,9 @@ fn renders_every_breakpoint_and_four_pages_with_native_styles() {
             let expected_layout = if width >= 1024 {"desktop"} else if width >= 640 {"tablet"} else {"phone"};
             assert_eq!(tree.props.get("data-layout").map(String::as_str), Some(expected_layout));
             let labels = all_text(&tree);
-            assert!(labels.contains("三角洲行动同步器"));
-            assert!(labels.contains("Vela · 游戏同步"));
+            assert_eq!(labels.contains("三角洲行动同步器"), width >= 640);
+            assert_eq!(labels.contains("Vela · 游戏同步"), width >= 640);
+            assert!(labels.contains(env!("CARGO_PKG_VERSION")));
             assert!(labels.contains("游戏未连接，数据未更新"));
             assert!(labels.contains(&format_time(Some(state.data.snapshot.captured_at), state.timezone_offset_minutes)));
             assert!(labels.contains(&format!("来源 · {}", state.data.snapshot.source)));
@@ -111,8 +112,10 @@ fn compact_chrome_preserves_status_metadata_and_reserves_feedback_for_real_notic
     let original_notice = state.notice.clone();
     for width in WIDTHS {
         let tree = ui::render(&state, width, 840);
-        let header = prop(&tree, "aria-label", "应用标题");
-        assert_eq!(header.styles.get("padding").map(String::as_str), Some(if width < 640 {"10px 12px"} else {"12px 24px"}));
+        if width >= 640 {
+            let header = prop(&tree, "aria-label", "应用标题");
+            assert_eq!(header.styles.get("padding").map(String::as_str), Some("12px 24px"));
+        }
         let summary = prop(&tree, "data-connection-summary", "true");
         assert_eq!(summary.children.len(), 2, "status plus a combined timestamp/source line");
         assert_eq!(summary.styles.get("flex-direction").map(String::as_str), Some(if width < 640 {"column"} else {"row"}));
@@ -120,7 +123,7 @@ fn compact_chrome_preserves_status_metadata_and_reserves_feedback_for_real_notic
         let metadata = all_text(&summary.children[1]);
         assert!(metadata.contains(&format_time(Some(state.data.snapshot.captured_at), state.timezone_offset_minutes)));
         assert!(metadata.contains(&format!("来源 · {}", state.data.snapshot.source)));
-        assert!(all_text(&tree).contains("Vela · 游戏同步"));
+        if width < 640 { assert!(all_text(summary).contains(env!("CARGO_PKG_VERSION"))); }
         assert!(!walk(&tree).iter().any(|node| node.props.get("aria-label").map(String::as_str) == Some("操作反馈")));
     }
     assert_eq!(state.notice, original_notice, "compact launch chrome is presentation-only");
@@ -130,11 +133,11 @@ fn compact_chrome_preserves_status_metadata_and_reserves_feedback_for_real_notic
 }
 
 #[test]
-fn known_render_height_bounds_native_scroll_area_and_keeps_chrome_outside() {
+fn wide_layout_bounds_native_scroll_area_and_keeps_chrome_outside() {
     let mut state = state();
-    for width in WIDTHS {
+    for width in WIDTHS.into_iter().filter(|width| *width >= 640) {
         let tree = ui::render(&state, width, 840);
-        let expected = if width < 640 {840 - 216} else {840 - 140};
+        let expected = 840 - 140;
         let pixels = format!("{expected}px");
         let body = prop(&tree, "aria-label", "主工作区");
         let scroll = prop(&tree, "aria-label", "战绩内容");
@@ -152,23 +155,32 @@ fn known_render_height_bounds_native_scroll_area_and_keeps_chrome_outside() {
     state.viewed_backup_id = Some(state.data.backups[0].id.clone());
     let preview = ui::render(&state, 1440, 840);
     assert_eq!(prop(&preview, "aria-label", "战绩内容").styles.get("height").map(String::as_str), Some("612px"));
-    let tiny = ui::render(&state, 390, 100);
+    let tiny = ui::render(&state, 768, 100);
     assert_eq!(prop(&tiny, "aria-label", "战绩内容").styles.get("height").map(String::as_str), Some("0px"));
 }
 
 #[test]
-fn phone_primary_navigation_uses_the_bottom_flex_row_and_unknown_height_stays_flowing() {
+fn phone_scroll_content_and_navigation_are_siblings_even_after_native_lowering() {
     for width in [0, 360, 390, 420, 639] {
         for page in [Page::Matches, Page::MatchDetail, Page::Services, Page::Settings] {
             let mut state = state();
             state.page = page;
             state.selected_match_id = Some(state.data.snapshot.matches[0].id.clone());
-            let tree = ui::render(&state, width, 840);
+            let tree = deltaforce_watch_astrobox_plugin::view::lower_native_layout(ui::render(&state, width, 840));
             let nav = prop(&tree, "data-navigation", "bottom");
-            assert!(prop(&tree, "aria-label", "主工作区").children.iter().any(|node| node.props.get("data-navigation").map(String::as_str) == Some("bottom")), "navigation follows scroll content in the viewport flex column");
-            for (key, value) in [("height", "64px"), ("max-height", "64px"), ("width", "100%")] {
-                assert_eq!(nav.styles.get(key).map(String::as_str), Some(value));
-            }
+            assert_eq!(tree.styles["height"], "100%");
+            assert_eq!(tree.styles["min-height"], "840px");
+            assert_eq!(tree.children.len(), 2);
+            let scroll = &tree.children[0];
+            assert_eq!(scroll.tag, "scroll-area");
+            prop(scroll, "data-connection-summary", "true");
+            assert_eq!(scroll.styles["flex-grow"], "1");
+            assert!(!scroll.styles.contains_key("height"));
+            assert!(!scroll.styles.contains_key("max-height"));
+            assert_eq!(tree.children[1].props["data-navigation"], "bottom");
+            assert_eq!(nav.styles["flex-direction"], "row");
+            assert_eq!(nav.styles["flex-shrink"], "0");
+            assert_eq!(nav.children.len(), 3);
             for id in ["nav:matches", "nav:services", "nav:settings"] { event(nav, id); }
             assert!(!prop(&tree, "data-content-layout", "true").styles.contains_key("padding-bottom"));
             let unknown = ui::render(&state, width, 0);

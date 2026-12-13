@@ -1,12 +1,12 @@
 # 三角洲行动同步器
 
-**AstroBox API Level 4 / WASI 3 · Rust · 0.3.1 · MIT**
+**AstroBox API Level 4 / WASI 3 · Rust · 1.0.0 · MIT**
 
-为“三角洲行动 Vela 手表版”提供战绩同步、离线快照、存档迁移与批量出售。当前配套游戏为 `2.0.0-pre.4`（versionCode 37），兼容最低要求为 `2.0.0-pre.1`（versionCode 34）。插件连接 AstroBox 当前已连接的设备，尝试自动打开 `pages/sync`，然后通过 Interconnect 读取真实存档。
+为“三角洲行动 Vela 手表版”提供战绩同步、离线快照、存档迁移与批量出售。当前配套游戏为 `2.0.0`（versionCode 50），兼容最低要求为 `2.0.0-pre.1`（versionCode 34）。插件连接 AstroBox 当前已连接的设备，尝试自动打开 `pages/sync`，然后通过 Interconnect 读取真实存档。
 
-[下载 0.3.1 安装包](dist/deltaforce-sync-0.3.1.abp) · [SHA-256](dist/deltaforce-sync-0.3.1.abp.sha256) · [配套手表游戏](https://github.com/taskschd1145/deltaforce-watch-vela)
+[下载 1.0.0 安装包](dist/deltaforce-sync-1.0.0.abp) · [SHA-256](dist/deltaforce-sync-1.0.0.abp.sha256) · [配套手表游戏](https://github.com/taskschd1145/deltaforce-watch-vela/releases/tag/v2.0.0)
 
-0.3.1 修正手机版主导航布局，导航固定在应用工作区底部并与滚动内容分离。旧版 0.3.0 安装包和校验文件保留。
+1.0.0 将手机和窄窗口的连接状态、设备选择和页面内容放进同一个滚动区。战绩、特勤处和设置三项导航独占底部一行。宽窗口保留左侧导航。
 
 ## 功能范围
 

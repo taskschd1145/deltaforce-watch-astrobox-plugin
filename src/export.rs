@@ -134,7 +134,7 @@ pub fn verify_export(bytes: &[u8]) -> Result<BackupRecord, String> {
         || envelope.format_version != envelope.backup.snapshot.schema_version
         || !matches!(
             (envelope.format_version, envelope.plugin_version.as_str()),
-            (1, "0.1.0") | (2, "0.2.0" | PLUGIN_VERSION)
+            (1, "0.1.0") | (2, "0.2.0" | "0.3.0" | "0.3.1" | PLUGIN_VERSION)
         )
     {
         return Err("导出格式、格式版本或插件版本不受支持".into());
